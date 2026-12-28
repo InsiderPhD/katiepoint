@@ -105,6 +105,20 @@ class ClipSelectionActivity final : public Activity {
   }
 
  private:
+  // The bottom Back/Confirm bar covers the page's last lines. On touch boards it
+  // is drawn only where it is the sole way out by touch: a clip waiting for its
+  // next tap, where edge swipes are off (ownsSwipes). Not while the finger that
+  // opened the screen is down (the bar cannot be tapped), not for Look Up (a tap
+  // picks the word, an edge swipe is Back), and not in select mode (its toolbar
+  // acts, a tap off the selection leaves).
+  bool showsActionBar() const {
+#if FREEINK_CAP_TOUCH
+    return !contactAdopted && !lookupMode && !selectMode;
+#else
+    return true;
+#endif
+  }
+
   WordList wordList;
   int fontId = 0;
   Section& section;

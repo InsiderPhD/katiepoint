@@ -8,6 +8,7 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 - **The repo is now `InsiderPhD/katiepoint`**: the update check asks there and follows GitHub's redirects (`OtaUpdater::checkForUpdate`). Builds up to 2.1.0-rc3 have `InsiderPhD/crosspoint-reader` built in and follow none, so that address is now a small repo holding copies of recent releases: run `scripts/mirror_release.sh <tag>` after publishing one.
 - **Look Up & Highlight: a quick swipe is a swipe again** *(touch boards)*: a clip drag needs the finger to rest on the word for 250 ms before it moves (`EpubReaderActivity::handleDragClip`). With the two told apart, plain swipes run their Reader Controls binding in this mode (down/up turn the page); rc2's `dragsHighlight` / `setPlainSwipesIgnored` are gone.
+- **No Back / Look Up bar or side Up/Down labels over the page while picking words** *(touch boards)*: they hid text. The bar stays only for a clip waiting for its next tap, where Back has no other touch gesture (`ClipSelectionActivity::showsActionBar`).
 - **Fix: crash when saving a clipping**: the save (and the highlight deletes) ran without the render lock, so a queued page draw could use the clipping list, framebuffer and panel at the same time from the other core (`EpubReaderActivity::saveClipping`).
 - **Fix: a chapter stuck on "Empty chapter"**: a layout interrupted by a crash or reset left a section file with 0 pages that was accepted for good. Such a file is now rebuilt (`Section::loadSectionFile`).
 
