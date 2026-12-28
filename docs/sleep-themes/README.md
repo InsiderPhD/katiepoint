@@ -35,7 +35,7 @@ identical. Rebuild the store after changing the compiler or the format.
 ## Values
 
 The page's "Writing a theme" section lists the attributes, and the table under it lists
-every value (`stats.*`, `book.*`, `recent.*`, `sleep.image`, `time.*`, `device.*`), from
+every value (`stats.*`, `book.*`, `recent.*`, `tbr.*`, `sleep.image`, `time.*`, `device.*`), from
 `src/sleeptheme/SleepThemeVars.h`.
 
 - `recent.1` … `recent.10` are the recently opened books, most recent first (the home
@@ -44,6 +44,12 @@ every value (`stats.*`, `book.*`, `recent.*`, `sleep.image`, `time.*`, `device.*
   cover comes from images already cached on the SD card: the book's full cover if one has
   been made, otherwise the largest home-screen thumbnail, which looks soft when drawn much
   bigger than the home screen draws it.
+- `tbr.1` … `tbr.5` are the first books on the To Be Read list, in its order, without the
+  open book and finished ones, each with `.title`, `.author` and `.cover`; `tbr.count` says
+  how many there are in all. The covers are full size: one that was never made is made
+  as the device goes to sleep, which takes a few seconds once. A theme with a `tbr.*` value
+  needs firmware that has them; older firmware draws those elements empty. The store's
+  `up-next` theme uses them.
 - `highlight.text`, `.chapter`, `.book` and `.author` are one of the five newest
   highlights of the most recently read book that has any (the open book first, then the
   recents list), picked at random each time the device sleeps; every element shows the
@@ -70,7 +76,7 @@ every value (`stats.*`, `book.*`, `recent.*`, `sleep.image`, `time.*`, `device.*
 
 ## Images
 
-`book.cover`, `recent.N.cover` and `sleep.image` go on an `<img>` (or a `<div>`).
+`book.cover`, `recent.N.cover`, `tbr.N.cover` and `sleep.image` go on an `<img>` (or a `<div>`).
 `object-fit` says how the image meets the box:
 
 | `object-fit` | Bench | Device |

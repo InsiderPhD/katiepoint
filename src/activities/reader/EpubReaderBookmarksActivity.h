@@ -15,6 +15,8 @@ struct Rect;
 class EpubReaderBookmarksActivity final : public Activity {
   std::shared_ptr<Epub> epub;
   std::string epubPath;
+  std::string bookTitle;    // standalone only: the header
+  bool standalone = false;  // opened from Saved, without a reader underneath
   ButtonNavigator buttonNavigator;
   int currentSpineIndex = 0;
   int currentSpinePageCount = 0;
@@ -38,6 +40,15 @@ class EpubReaderBookmarksActivity final : public Activity {
         currentSpineIndex(currentSpineIndex),
         currentSpinePageCount(currentSpinePageCount) {}
 
+  // Standalone (Saved > Bookmarks): loads the book's metadata itself, and opening a bookmark
+  // opens the book there.
+  explicit EpubReaderBookmarksActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string epubPath,
+                                       std::string bookTitle)
+      : Activity("EpubReaderBookmarks", renderer, mappedInput),
+        epubPath(std::move(epubPath)),
+        bookTitle(std::move(bookTitle)),
+        standalone(true) {}
+
   void onEnter() override;
   void onExit() override;
   void loop() override;
@@ -48,7 +59,9 @@ class EpubReaderBookmarksActivity final : public Activity {
   int getGutterBottom(const GfxRenderer& renderer) const;
   int getListHeight(const GfxRenderer& renderer) const;
   Rect listRect() const;
+  void loadBookmarks();
   void openSelectedBookmark();
+  void openBookAt(const BookmarkEntry& bookmark);
   // Rename / Delete for the selected bookmark: hold Confirm, or a Full Touch
   // long tap on a row.
   void showBookmarkActions();

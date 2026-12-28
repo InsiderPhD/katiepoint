@@ -10,6 +10,7 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <vector>
 
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
@@ -19,6 +20,7 @@
 #include "SleepHighlight.h"
 #include "SleepThemeExpr.h"
 #include "SleepThemePluginVars.h"
+#include "TbrStore.h"
 #include "util/LibraryReadingStats.h"
 #include "util/ReadingStatsAnalytics.h"
 #include "util/TimeUtils.h"
@@ -137,6 +139,9 @@ struct FrameCache {
   bool highlightDone = false;
   bool hasHighlight = false;
   SleepHighlight::Highlight highlight;
+  bool tbrDone = false;
+  uint8_t tbrCount = 0;                // of the whole list
+  std::vector<TbrStore::Entry> tbr;    // at most TBR_SLOTS
 };
 std::unique_ptr<FrameCache> cache;
 
@@ -248,6 +253,31 @@ const RecentBook* recentBook(const uint8_t slot) {
   const RecentBook* book = nullptr;
   recentCount(&book, slot);
   return book;
+}
+
+static_assert(static_cast<int>(Id::Tbr5Cover) - static_cast<int>(Id::Tbr1Title) + 1 == TBR_SLOTS * TBR_FIELDS,
+              "tbr.N values must be contiguous, three per slot");
+
+// tbr.N.<field> -> slot N-1 and field (0 title, 1 author, 2 cover).
+bool tbrSlot(const Id id, uint8_t& slot, uint8_t& field) {
+  const int v = static_cast<int>(id) - static_cast<int>(Id::Tbr1Title);
+  if (v < 0 || v >= TBR_SLOTS * TBR_FIELDS) return false;
+  slot = static_cast<uint8_t>(v / TBR_FIELDS);
+  field = static_cast<uint8_t>(v % TBR_FIELDS);
+  return true;
+}
+
+// Null when no frame is open. The list is read once per frame, and only its first books are kept.
+const FrameCache* tbrFrame() {
+  if (!cache) return nullptr;
+  if (!cache->tbrDone) {
+    cache->tbrDone = true;
+    READING_STATS.ensureLoaded();  // which books are finished
+    cache->tbr = TbrStore::upNext(APP_STATE.openEpubPath, TbrStore::MAX_ENTRIES);
+    cache->tbrCount = static_cast<uint8_t>(cache->tbr.size());
+    if (cache->tbr.size() > TBR_SLOTS) cache->tbr.resize(TBR_SLOTS);
+  }
+  return cache.get();
 }
 
 // A recent book's title, or its file name when the store has none (a book
@@ -460,6 +490,12 @@ void text(const Id id, char* out, const size_t outSize) {
     }
     default: {
       uint8_t slot = 0, field = 0;
+      if (tbrSlot(id, slot, field)) {
+        const FrameCache* frame = tbrFrame();
+        if (frame == nullptr || slot >= frame->tbr.size() || field > 1) return;
+        const TbrStore::Entry& book = frame->tbr[slot];
+        return copyText(field == 0 ? book.title.c_str() : book.author.c_str(), out, outSize);
+      }
       if (!recentSlot(id, slot, field)) return;
       const RecentBook* recent = recentBook(slot);
       if (recent == nullptr) return;
@@ -662,6 +698,12 @@ bool number(const Id id, int64_t& out) {
     case Id::RecentCount:
       out = recentCount();
       return true;
+    case Id::TbrCount: {
+      const FrameCache* frame = tbrFrame();
+      if (frame == nullptr) return false;
+      out = frame->tbrCount;
+      return true;
+    }
     default: {
       uint8_t slot = 0, field = 0;
       if (!recentSlot(id, slot, field) || field != 2) return false;
@@ -721,6 +763,20 @@ bool recentCoverPath(const Id id, std::string& out) {
     return false;
   }
   out = dir + "/" + best;
+  return true;
+}
+
+int tbrCoverSlot(const Id id) {
+  uint8_t slot = 0, field = 0;
+  return tbrSlot(id, slot, field) && field == 2 ? slot : -1;
+}
+
+// Called ahead of the first paint, so with no frame open.
+bool tbrBookPath(const int slot, std::string& out) {
+  READING_STATS.ensureLoaded();  // which books are finished
+  auto books = TbrStore::upNext(APP_STATE.openEpubPath, slot + 1);
+  if (slot >= static_cast<int>(books.size())) return false;
+  out = std::move(books[slot].path);
   return true;
 }
 

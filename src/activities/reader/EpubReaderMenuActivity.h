@@ -43,7 +43,8 @@ class EpubReaderMenuActivity final : public Activity {
     BOOK_SETTINGS,
     GO_TO_PAGE,
     STATUS_BAR,
-    SEARCH
+    SEARCH,
+    RETURN_TO_PLACE
   };
 
   // syncProvider is the backend that would actually handle a Push/Pull for THIS
@@ -55,7 +56,7 @@ class EpubReaderMenuActivity final : public Activity {
                                   const uint8_t currentOrientation, const bool hasFootnotes,
                                   const ProgressAutoSync::Provider syncProvider = ProgressAutoSync::Provider::None,
                                   const uint32_t timeLeftChapterSeconds = 0, const uint32_t timeLeftBookSeconds = 0,
-                                  const bool hasPageList = false);
+                                  const bool hasPageList = false, const bool hasReturnPlace = false);
 
   // Set before the menu is started; a setter rather than one more defaulted
   // constructor argument.
@@ -81,7 +82,7 @@ class EpubReaderMenuActivity final : public Activity {
   };
 
   static std::vector<MenuItem> buildMenuItems(bool hasFootnotes, ProgressAutoSync::Provider syncProvider,
-                                              bool hasPageList);
+                                              bool hasPageList, bool hasReturnPlace);
 
   // Edges the button hints occupy in the current orientation, so render(),
   // menuTopY() and visibleMenuRows() all lay out against the same numbers.

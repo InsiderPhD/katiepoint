@@ -77,8 +77,12 @@ bool compareEntries(SortMode mode, const SortEntry& a, const SortEntry& b) {
                              [&] { return ciCompare(b.tagKey, a.tagKey); });
     case SortMode::SeriesIndexAsc:
       // Ascending by numeric series index; un-indexed books (< 0) go last, tie-break on name.
-      return missingLastLess(a.seriesIndex < 0.0f, b.seriesIndex < 0.0f, a.sortKey, b.sortKey,
-                             [&] { return a.seriesIndex == b.seriesIndex ? 0 : (a.seriesIndex < b.seriesIndex ? -1 : 1); });
+      return missingLastLess(a.seriesIndex < 0.0f, b.seriesIndex < 0.0f, a.sortKey, b.sortKey, [&] {
+        return a.seriesIndex == b.seriesIndex ? 0 : (a.seriesIndex < b.seriesIndex ? -1 : 1);
+      });
+    case SortMode::Tbr:
+      return missingLastLess(a.tbrRank == 0xFFFF, b.tbrRank == 0xFFFF, a.sortKey, b.sortKey,
+                             [&] { return (int)a.tbrRank - (int)b.tbrRank; });
   }
   return false;
 }
@@ -126,10 +130,10 @@ const char* sortModeLabel(SortMode m) {
       return tr(STR_SORT_TAG_DESC);
     case SortMode::SeriesIndexAsc:
       return tr(STR_SORT_SERIES_ORDER);
+    case SortMode::Tbr:
+      return tr(STR_SORT_TBR);
   }
   return "";
 }
 
-SortMode sortModeNext(SortMode m) {
-  return static_cast<SortMode>((static_cast<uint8_t>(m) + 1) % SORT_MODE_COUNT);
-}
+SortMode sortModeNext(SortMode m) { return static_cast<SortMode>((static_cast<uint8_t>(m) + 1) % SORT_MODE_COUNT); }

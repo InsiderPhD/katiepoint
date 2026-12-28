@@ -14,6 +14,7 @@
 #include "CrossPointState.h"
 #include "ReadingStatsStore.h"
 #include "RecentBooksStore.h"
+#include "TbrStore.h"
 #include "activities/home/LibraryScan.h"
 #include "util/BookmarkUtil.h"
 
@@ -164,6 +165,7 @@ RenameResult renameFile(const std::string& oldPath, const std::string& newPath) 
   if (!RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath)) {
     LOG_ERR("MOVE", "Failed to save recents after rename: %s", newPath.c_str());
   }
+  TbrStore::movePath(oldPath, newPath);
   // Stats are keyed by a content hash, so they would re-attach on the next open
   // anyway; this just keeps the stored path openable from the stats screens
   // until then. False only means the book has no stats yet.

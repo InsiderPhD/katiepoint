@@ -23,6 +23,7 @@
 #include "activities/reader/EpubReaderClippingListActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/NextInSeries.h"
 #include "util/SleepBootImages.h"
 #include "util/TimeUtils.h"
 #include "util/TouchListNav.h"
@@ -240,6 +241,14 @@ void BookDetailsActivity::loadMetadata() {
   if (author.empty()) author = epub.getAuthor();
   seriesName = epub.getSeriesName();
   seriesNumber = epub.getSeriesIndex();
+  if (seriesName.empty()) {
+    // Cached before EPUB 3 collections were read as series: the Library index knows it.
+    NextInSeries::Details own;
+    if (NextInSeries::details(bookPath, own)) {
+      seriesName = std::move(own.series);
+      seriesNumber = std::move(own.number);
+    }
+  }
   bookshelf = epub.getBookshelf();
   published = epub.getPublishedDate();
   publisher = epub.getPublisher();

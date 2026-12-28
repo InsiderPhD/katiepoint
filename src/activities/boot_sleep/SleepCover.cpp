@@ -13,6 +13,8 @@
 #include <cstring>
 
 #include "CrossPointState.h"
+#include "TbrStore.h"
+#include "sleeptheme/SleepThemeVars.h"
 
 namespace SleepCover {
 
@@ -34,18 +36,19 @@ bool gray8CoverIsCurrent(const std::string& path) {
 }
 }  // namespace
 
-bool resolveBmpPath(const GfxRenderer& renderer, const bool cropped, std::string& outPath) {
-  LOG_DBG("SLP", "resolveBmpPath: openEpubPath='%s'", APP_STATE.openEpubPath.c_str());
+bool resolveBmpPath(const GfxRenderer& renderer, const std::string& bookPath, const bool cropped,
+                    std::string& outPath) {
+  LOG_DBG("SLP", "resolveBmpPath: '%s'", bookPath.c_str());
 
-  if (APP_STATE.openEpubPath.empty()) {
-    LOG_DBG("SLP", "No cover: openEpubPath is empty");
+  if (bookPath.empty()) {
+    LOG_DBG("SLP", "No cover: no book open");
     return false;
   }
 
   // Check if the current book is XTC, TXT, or EPUB
-  if (FsHelpers::hasXtcExtension(APP_STATE.openEpubPath)) {
+  if (FsHelpers::hasXtcExtension(bookPath)) {
     // Handle XTC file
-    Xtc lastXtc(APP_STATE.openEpubPath, "/.crosspoint");
+    Xtc lastXtc(bookPath, "/.crosspoint");
     if (!lastXtc.load()) {
       LOG_ERR("SLP", "Failed to load last XTC");
       return false;
@@ -60,9 +63,9 @@ bool resolveBmpPath(const GfxRenderer& renderer, const bool cropped, std::string
     return true;
   }
 
-  if (FsHelpers::hasTxtExtension(APP_STATE.openEpubPath)) {
+  if (FsHelpers::hasTxtExtension(bookPath)) {
     // Handle TXT file - looks for cover image in the same folder
-    Txt lastTxt(APP_STATE.openEpubPath, "/.crosspoint");
+    Txt lastTxt(bookPath, "/.crosspoint");
     if (!lastTxt.load()) {
       LOG_ERR("SLP", "Failed to load last TXT");
       return false;
@@ -77,10 +80,10 @@ bool resolveBmpPath(const GfxRenderer& renderer, const bool cropped, std::string
     return true;
   }
 
-  if (FsHelpers::hasEpubExtension(APP_STATE.openEpubPath)) {
+  if (FsHelpers::hasEpubExtension(bookPath)) {
     // Handle EPUB file
     LOG_DBG("SLP", "EPUB path; loading metadata + ensuring cover bmp (cropped=%d)", cropped);
-    Epub lastEpub(APP_STATE.openEpubPath, "/.crosspoint");
+    Epub lastEpub(bookPath, "/.crosspoint");
     // Skip loading css since we only need metadata here. The framebuffer is lent to
     // the load's inflate as its 32KB dictionary (heap may have no contiguous block
     // left this deep into a session); released before any drawing below.
@@ -104,13 +107,15 @@ bool resolveBmpPath(const GfxRenderer& renderer, const bool cropped, std::string
     return true;
   }
 
-  LOG_DBG("SLP", "No cover: unsupported file extension for %s", APP_STATE.openEpubPath.c_str());
+  LOG_DBG("SLP", "No cover: unsupported file extension for %s", bookPath.c_str());
   return false;
 }
 
-bool grayVersionOf(const GfxRenderer& renderer, const std::string& coverPath, std::string& grayPath) {
-  if (APP_STATE.openEpubPath.empty() || !FsHelpers::hasEpubExtension(APP_STATE.openEpubPath)) return false;
-  Epub epub(APP_STATE.openEpubPath, "/.crosspoint");
+namespace {
+bool grayVersionFor(const std::string& bookPath, const GfxRenderer& renderer, const std::string& coverPath,
+                    std::string& grayPath) {
+  if (bookPath.empty() || !FsHelpers::hasEpubExtension(bookPath)) return false;
+  Epub epub(bookPath, "/.crosspoint");
   bool cropped;
   if (coverPath == epub.getCoverBmpPath(false))
     cropped = false;
@@ -131,7 +136,7 @@ bool grayVersionOf(const GfxRenderer& renderer, const std::string& coverPath, st
     // for a blur, so that one is refused: the stale cover is kept (more tones
     // than the 2-bit one), and with no gray cover at all the 2-bit cover goes
     // to the 16-level draw, where its four tones posterise.
-    if (BookFusionBookIdStore::hasBookId(APP_STATE.openEpubPath.c_str())) {
+    if (BookFusionBookIdStore::hasBookId(bookPath.c_str())) {
       const std::string held = path + ".held";
       if (stale) {
         Storage.remove(held.c_str());
@@ -167,12 +172,21 @@ bool grayVersionOf(const GfxRenderer& renderer, const std::string& coverPath, st
       loaded = epub.load(true, true);
     }
     if (!loaded || !epub.generateCoverBmp(cropped, /*gray=*/true)) {
-      LOG_DBG("SLP", "No 8-bit cover for %s", APP_STATE.openEpubPath.c_str());
+      LOG_DBG("SLP", "No 8-bit cover for %s", bookPath.c_str());
       return false;
     }
   }
   grayPath = path;
   return true;
+}
+}  // namespace
+
+bool grayVersionOf(const GfxRenderer& renderer, const std::string& coverPath, std::string& grayPath) {
+  if (grayVersionFor(APP_STATE.openEpubPath, renderer, coverPath, grayPath)) return true;
+  for (const TbrStore::Entry& book : TbrStore::upNext(APP_STATE.openEpubPath, SleepThemeVars::TBR_SLOTS)) {
+    if (grayVersionFor(book.path, renderer, coverPath, grayPath)) return true;
+  }
+  return false;
 }
 
 }  // namespace SleepCover

@@ -18,7 +18,7 @@ enum class Kind : uint8_t {
   Number,     // integer, formatted with an optional zero-pad pattern
   Text,       // UTF-8 string
   Timestamp,  // epoch seconds, formatted with a date/time pattern
-  Image,      // only valid on a Cover element (book.cover, recent.N.cover, sleep.image)
+  Image,      // only valid on a Cover element (book.cover, recent.N.cover, tbr.N.cover, sleep.image)
 };
 
 // X(id, name, kind, needsScan). needsScan marks values that read the SD card
@@ -32,6 +32,13 @@ enum class Kind : uint8_t {
   X(Recent##n##Author, "recent." #n ".author", Text, false)       \
   X(Recent##n##Progress, "recent." #n ".progress", Number, false) \
   X(Recent##n##Cover, "recent." #n ".cover", Image, false)
+
+// The To Be Read list in its order (TbrStore), without the open book and the finished ones.
+// Contiguous ids like the recents: see tbrSlot().
+#define SLEEP_THEME_TBR(X, n)                         \
+  X(Tbr##n##Title, "tbr." #n ".title", Text, true)   \
+  X(Tbr##n##Author, "tbr." #n ".author", Text, true) \
+  X(Tbr##n##Cover, "tbr." #n ".cover", Image, true)
 
 #define SLEEP_THEME_VARS(X)                                                     \
   X(StatsTotalHours, "stats.total_hours", Number, false)                        \
@@ -125,7 +132,13 @@ enum class Kind : uint8_t {
   SLEEP_THEME_RECENT(X, 7)                                                      \
   SLEEP_THEME_RECENT(X, 8)                                                      \
   SLEEP_THEME_RECENT(X, 9)                                                      \
-  SLEEP_THEME_RECENT(X, 10)
+  SLEEP_THEME_RECENT(X, 10)                                                     \
+  X(TbrCount, "tbr.count", Number, true)                                        \
+  SLEEP_THEME_TBR(X, 1)                                                         \
+  SLEEP_THEME_TBR(X, 2)                                                         \
+  SLEEP_THEME_TBR(X, 3)                                                         \
+  SLEEP_THEME_TBR(X, 4)                                                         \
+  SLEEP_THEME_TBR(X, 5)
 
 enum class Id : uint8_t {
 #define SLEEP_THEME_VAR_ENUM(id, name, kind, scan) id,
@@ -136,6 +149,8 @@ enum class Id : uint8_t {
 
 inline constexpr uint8_t RECENT_SLOTS = 10;
 inline constexpr uint8_t RECENT_FIELDS = 4;  // title, author, progress, cover
+inline constexpr uint8_t TBR_SLOTS = 5;
+inline constexpr uint8_t TBR_FIELDS = 3;  // title, author, cover
 
 struct Info {
   const char* name;
@@ -168,6 +183,12 @@ bool timestamp(Id id, uint32_t& out);
 // cover.bmp when one exists, else its largest cached thumbnail. Never opens
 // the book itself, so it is safe at sleep time. False when there is none.
 bool recentCoverPath(Id id, std::string& out);
+
+// The slot (0-based) of a tbr.N.cover value; -1 for any other.
+int tbrCoverSlot(Id id);
+// The book in that slot; false when the list is shorter. Its cover may have to be
+// made first (SleepCover), since a book on this list has often never been opened.
+bool tbrBookPath(int slot, std::string& out);
 
 // Formats epoch seconds with a date/time pattern (see the comment at the top).
 // Empty when the clock isn't set.

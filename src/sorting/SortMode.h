@@ -23,9 +23,12 @@ enum class SortMode : uint8_t {
   // SortMode values (0–13) keep their meaning. Only the grouped Series browse
   // offers it; the flat list activities never do. Requires SortEntry::seriesIndex.
   SeriesIndexAsc,
+  // Books on the To Be Read list first, in its order, then the rest by name.
+  // Requires SortEntry::tbrRank.
+  Tbr,
 };
 
-constexpr uint8_t SORT_MODE_COUNT = 15;
+constexpr uint8_t SORT_MODE_COUNT = 16;
 
 // A selectable sort field for the sort menu: a primary (default) direction and its reverse.
 // The menu shows one row per field; Confirm toggles primary<->reverse. When a field has no
@@ -45,8 +48,9 @@ inline constexpr SortOption ALL_SORT_OPTIONS[] = {
     {SortMode::DateAddedNewest, SortMode::DateAddedOldest},
     {SortMode::BookFusionFirst, SortMode::BookFusionLast},
     {SortMode::TagAsc, SortMode::TagDesc},
+    {SortMode::Tbr, SortMode::Tbr},
 };
-inline constexpr int ALL_SORT_OPTIONS_COUNT = 7;
+inline constexpr int ALL_SORT_OPTIONS_COUNT = 8;
 
 struct SortEntry {
   std::string_view sortKey;
@@ -54,6 +58,7 @@ struct SortEntry {
   std::string_view tagKey;
   int8_t progressPercent = -1;
   uint16_t lastOpenedRank = 0xFFFF;
+  uint16_t tbrRank = 0xFFFF;  // place on the To Be Read list; 0xFFFF = not on it
   uint32_t dateAddedTs = 0;
   bool hasBfBadge = false;
   // Numeric series position for SeriesIndexAsc; < 0 means "no index" (sorts to the end).

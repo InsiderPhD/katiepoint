@@ -5,6 +5,7 @@
 #include <I18n.h>
 #include <Logging.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "MappedInputManager.h"
@@ -207,8 +208,10 @@ int UITheme::getStatusBarHeight() { return getStatusBarHeight(StatusBarSide::Bot
 int UITheme::getTopStatusBarHeight() { return getStatusBarHeight(StatusBarSide::Top); }
 
 namespace {
-const char* bookOptionLabel(int optionId, const bool pinned) {
+const char* bookOptionLabel(int optionId, const bool pinned, const TbrStore::State tbr) {
   switch (optionId) {
+    case UITheme::BOOK_OPT_TBR:
+      return UITheme::tbrOptionLabel(tbr);
     case UITheme::BOOK_OPT_PIN:
       return pinned ? tr(STR_UNPIN_FROM_SHELF) : tr(STR_PIN_TO_SHELF);
     case UITheme::BOOK_OPT_MARK_READ:
@@ -235,6 +238,23 @@ const char* bookOptionLabel(int optionId, const bool pinned) {
 }
 }  // namespace
 
+const char* UITheme::tbrOptionLabel(const TbrStore::State state) {
+  switch (state) {
+    case TbrStore::State::NotListed:
+      return tr(STR_ADD_TO_TBR);
+    case TbrStore::State::Listed:
+      return tr(STR_REMOVE_FROM_TBR);
+    case TbrStore::State::Full:
+      return tr(STR_TBR_FULL);
+  }
+  return "";
+}
+
+int UITheme::popupOptionHeight(const int available, const int count) {
+  constexpr int OPTION_H = 34;
+  return count > 0 ? std::min(OPTION_H, available / count) : OPTION_H;
+}
+
 int UITheme::getVisibleBookOptions(int* ids, int maxIds, const bool includeDeleteClippings, const bool fileOnly,
                                    const bool includeSync) {
   int n = 0;
@@ -250,6 +270,7 @@ int UITheme::getVisibleBookOptions(int* ids, int maxIds, const bool includeDelet
   add(BOOK_OPT_MARK_READ);
   if (includeSync) add(BOOK_OPT_SYNC);
   add(BOOK_OPT_RESET_PROGRESS);
+  add(BOOK_OPT_TBR);
   if (getInstance().getMetrics().homePinnedBooks) add(BOOK_OPT_PIN);
   add(BOOK_OPT_SHELVE);
   add(BOOK_OPT_RENAME);
@@ -263,7 +284,8 @@ UITheme::BookOptionsPopupLayout UITheme::drawBookOptionsPopup(GfxRenderer& rende
                                                               const char* author, const char* folderPath,
                                                               int progressPercent, int selectedOptionIndex,
                                                               const bool includeDeleteClippings, const bool pinned,
-                                                              const bool fileOnly, const bool includeSync) {
+                                                              const bool fileOnly, const bool includeSync,
+                                                              const TbrStore::State tbr) {
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();
   constexpr int POPUP_W = 420;
@@ -272,7 +294,6 @@ UITheme::BookOptionsPopupLayout UITheme::drawBookOptionsPopup(GfxRenderer& rende
   constexpr int INFO_H = 28;
   // A plain file has no author or progress to show: just its folder.
   const int INFO_COUNT = fileOnly ? 1 : 3;
-  constexpr int OPTION_H = 34;
   constexpr int LINE_V_PAD = 6;
 
   const auto titleLines = renderer.wrappedText(UI_10_FONT_ID, title, POPUP_W - H_PAD * 2, 2);
@@ -281,6 +302,7 @@ UITheme::BookOptionsPopupLayout UITheme::drawBookOptionsPopup(GfxRenderer& rende
 
   int ids[BOOK_OPTIONS_COUNT];
   const int optionCount = getVisibleBookOptions(ids, BOOK_OPTIONS_COUNT, includeDeleteClippings, fileOnly, includeSync);
+  const int OPTION_H = popupOptionHeight(pageHeight - titleBlockH - INFO_COUNT * INFO_H - H_PAD, optionCount);
   const int popupH = titleBlockH + INFO_COUNT * INFO_H + optionCount * OPTION_H + H_PAD;
   const int px = (pageWidth - POPUP_W) / 2;
   const int py = (pageHeight - popupH) / 2;
@@ -319,8 +341,8 @@ UITheme::BookOptionsPopupLayout UITheme::drawBookOptionsPopup(GfxRenderer& rende
     if (i == selectedOptionIndex) {
       renderer.fillRect(px + BORDER, optY, POPUP_W - BORDER * 2, OPTION_H, true);
     }
-    renderer.drawText(UI_10_FONT_ID, px + H_PAD * 2, optY + (OPTION_H - lineH) / 2, bookOptionLabel(ids[i], pinned),
-                      i != selectedOptionIndex);
+    renderer.drawText(UI_10_FONT_ID, px + H_PAD * 2, optY + (OPTION_H - lineH) / 2,
+                      bookOptionLabel(ids[i], pinned, tbr), i != selectedOptionIndex);
   }
 
   return {Rect{px, py, POPUP_W, popupH}, py + titleBlockH + INFO_COUNT * INFO_H, OPTION_H};

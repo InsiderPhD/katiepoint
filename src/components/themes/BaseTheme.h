@@ -133,6 +133,7 @@ enum UIIcon {
   Orbit,
   Hourglass,
   BookA,
+  Bookmark,
   None,  // Render nothing — the row reserves icon space but draws blank.
 };
 

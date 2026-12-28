@@ -31,6 +31,7 @@
 #include "RecentBooksStore.h"
 #include "ReleaseNotes.h"
 #include "SilentRestart.h"
+#include "TbrStore.h"
 #include "activities/settings/HardcoverBookActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -452,6 +453,10 @@ void HomeActivity::dispatchBookAction(BookContextMenu::Action action, const std:
       RECENT_BOOKS.saveToFile();
       reloadRecents();
       break;
+    case BookContextMenu::Action::Tbr:
+      TbrStore::toggle(path, contextMenu.title(), contextMenu.author());
+      requestUpdate();
+      break;
     case BookContextMenu::Action::Pin:
       RECENT_BOOKS.togglePin(path);
       reloadRecents();
@@ -480,6 +485,7 @@ void HomeActivity::dispatchBookAction(BookContextMenu::Action action, const std:
                                  }
                                  Storage.remove(path.c_str());
                                  RECENT_BOOKS.removeBook(path);
+                                 TbrStore::remove(path);
                                  RECENT_BOOKS.saveToFile();
                                  // SdFat does not touch the folder's mtime on remove, so
                                  // neither Library index would notice the book is gone.
@@ -872,7 +878,7 @@ void HomeActivity::render(RenderLock&&) {
                           bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this));
 
   // Build menu items dynamically
-  std::vector<const char*> menuItems = {tr(STR_LIBRARY),       tr(STR_BROWSE_FILES),  tr(STR_CLIPPINGS),
+  std::vector<const char*> menuItems = {tr(STR_LIBRARY),       tr(STR_BROWSE_FILES),  tr(STR_SAVED_CONTENT),
                                         tr(STR_READING_STATS), tr(STR_FILE_TRANSFER), tr(STR_SETTINGS_TITLE)};
   std::vector<UIIcon> menuIcons = {Library, Folder, Clippings, Stats, Transfer, Settings};
   if (metrics.homeLibraryCover) {

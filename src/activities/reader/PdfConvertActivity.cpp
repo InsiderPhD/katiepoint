@@ -10,6 +10,7 @@
 
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#include "TbrStore.h"
 #include "components/UITheme.h"
 #include "pdf/PdfSdIo.h"
 
@@ -130,6 +131,7 @@ void PdfConvertActivity::convert() {
       // A PDF listed on Home before its first open (a BookFusion download) is the EPUB from now on;
       // its cover path already points into the EPUB's cache. No entry: nothing changes.
       RECENT_BOOKS.updatePath(pdfPath, epubPath, "", "");
+      TbrStore::movePath(pdfPath, epubPath);
       renderer.clearScreen();  // the framebuffer holds inflate history
       onSelectBook(epubPath);
       return;

@@ -50,6 +50,7 @@
 #include "CrossPointState.h"
 #include "DeepSleep.h"
 #include "DictionaryDefinitionActivity.h"
+#include "EndOfBookActivity.h"
 #include "EpubImageViewerActivity.h"
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
@@ -72,6 +73,7 @@
 #include "ProgressComparison.h"
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
+#include "ReaderMargins.h"
 #include "ReaderUtils.h"
 #include "ReadingStatsStore.h"
 #include "RecentBooksStore.h"
@@ -87,6 +89,7 @@
 #include "activities/settings/StatusBarSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
+#include "activities/util/ListPickerActivity.h"
 #include "clippings/ClippingsManager.h"
 #include "clippings/HighlightOffsetFinder.h"
 #include "components/UITheme.h"
@@ -94,7 +97,6 @@
 #include "util/BookmarkUtil.h"
 #include "util/FinishedBookMover.h"
 #include "util/FrontlightToggle.h"
-#include "util/HardcoverRatingPicker.h"
 #include "util/HardcoverSync.h"
 #include "util/HeapReport.h"
 #include "util/PowerHistory.h"
@@ -798,18 +800,24 @@ void EpubReaderActivity::onEnter() {
     }
   }
 
-  // Opened from a clipping outside the reader: start at the clipping instead of the saved
-  // position. Seeding cachedSpineIndex/cachedChapterTotalPageCount reuses the progress-restore
-  // rescale, so a clipping saved under a different layout still lands proportionally close.
+  // Opened from a clipping or a bookmark outside the reader: start there instead of the saved
+  // position, and offer Return to that position. Seeding cachedSpineIndex/cachedChapterTotalPageCount reuses the
+  // progress-restore rescale, so a clipping saved under a different layout still lands proportionally close.
   auto& pendingOpen = APP_STATE.pendingOpen;
   const bool openedAtClipping = !pendingOpen.path.empty() && pendingOpen.path == epub->getPath();
   if (!pendingOpen.path.empty()) {
     if (pendingOpen.path == epub->getPath() && pendingOpen.spineIndex < epub->getSpineItemsCount()) {
+      const bool elsewhere = currentSpineIndex != pendingOpen.spineIndex || nextPageNumber != pendingOpen.page;
+      if (progressLoaded && elsewhere) {
+        jumpReturn.noteJump({currentSpineIndex, nextPageNumber, 0, UINT32_MAX}, /*offer=*/true);
+      }
       currentSpineIndex = pendingOpen.spineIndex;
       nextPageNumber = pendingOpen.page;
       cachedSpineIndex = currentSpineIndex;
-      cachedChapterTotalPageCount = pendingOpen.pageCount;
-      LOG_DBG("ERS", "Opening at clipping: spine %d page %d", currentSpineIndex, nextPageNumber);
+      pendingVisibleOffset = pendingOpen.visibleTextOffset;
+      // A text offset gives the exact page, which must not be rescaled.
+      cachedChapterTotalPageCount = pendingVisibleOffset == UINT32_MAX ? pendingOpen.pageCount : 0;
+      LOG_DBG("ERS", "Opening at a saved place: spine %d page %d", currentSpineIndex, nextPageNumber);
     }
     pendingOpen = {};
   }
@@ -859,19 +867,47 @@ void EpubReaderActivity::onEnter() {
 // Back action (e.g. Home).
 void EpubReaderActivity::onResume() { armHeldButtons(); }
 
-// "Rate this book on Hardcover": 5 stars down to 1, then Not now. The choice
-// goes into the book's Hardcover sidecar and the next push sends it, so it
-// works offline; Back or Not now records that we asked and never asks again.
-void EpubReaderActivity::maybeAskHardcoverRating() {
-  if (hardcoverRatingAsked || !epub) return;
-  hardcoverRatingAsked = true;
-  const std::string path = epub->getPath();
-  if (!HardcoverSyncClient::shouldAskForRating(path.c_str())) return;
-  startActivityForResult(
-      HardcoverRatingPicker::make(renderer, mappedInput), [this, path](const ActivityResult& result) {
-        HardcoverSyncClient::queueRating(path.c_str(), HardcoverRatingPicker::ratingFromResult(result));
-        requestUpdate();  // back to the end-of-book screen
-      });
+bool EpubReaderActivity::openEndOfBook() {
+  // Heap: one screen object with a few short strings, freed when it closes. The chapter layout
+  // is already gone at this point (the turn past the last page dropped it).
+  auto screen =
+      makeUniqueNoThrow<EndOfBookActivity>(renderer, mappedInput, epub, EndOfBookActivity::Shown::AfterLastPage);
+  if (!screen) {
+    LOG_ERR("ERS", "OOM: end-of-book screen");
+    return false;
+  }
+  startActivityForResult(std::move(screen), [this](const ActivityResult&) {
+    // It only comes back here to go on reading: the last page, as paging back does.
+    executeReaderAction(CrossPointSettings::READER_ACTION_PAGE_BACK);
+  });
+  return true;
+}
+
+bool EpubReaderActivity::openBookFinished() {
+  if (!epub || currentSpineIndex >= epub->getSpineItemsCount()) return false;  // openEndOfBook()'s turn
+  const ReadingBookStats* stats = READING_STATS.findBook(epub->getPath());
+  if (!stats || stats->completed) return false;
+  // No section right after a turn into the next chapter: that is its first page.
+  const float chapterProgress = section && section->pageCount > 0
+                                    ? static_cast<float>(section->currentPage) / static_cast<float>(section->pageCount)
+                                    : 0.0f;
+  const auto percent = static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterProgress) * 100.0f);
+  if (percent < READING_COMPLETED_PERCENT) return false;
+
+  // Heap: one screen object with a few short strings, freed when it closes.
+  auto screen =
+      makeUniqueNoThrow<EndOfBookActivity>(renderer, mappedInput, epub, EndOfBookActivity::Shown::MarkedFinished);
+  if (!screen) {
+    LOG_ERR("ERS", "OOM: book finished screen");
+    return false;
+  }
+  // First, so the screen has the finish date.
+  READING_STATS.updateProgress(static_cast<uint8_t>(std::min(percent, 100)), true, "",
+                               static_cast<uint8_t>(chapterProgress * 100.0f));
+  clearQueuedPageTurns();
+  // Coming back draws the page this turn went to.
+  startActivityForResult(std::move(screen), [this](const ActivityResult&) { lastPageTurnTime = millis(); });
+  return true;
 }
 
 // Marks any button already held as consumed, so its release (or continued hold)
@@ -1070,11 +1106,14 @@ void EpubReaderActivity::loop() {
   if (!bookFinishedRecorded && currentSpineIndex >= epub->getSpineItemsCount()) {
     bookFinishedRecorded = true;
     READING_STATS.updateProgress(100, true);
-    hardcoverRatingDue = true;
   }
-  if (hardcoverRatingDue && !RenderLock::peek()) {
-    hardcoverRatingDue = false;
-    maybeAskHardcoverRating();
+  // Past the last page: the end-of-book screen, over the last page still on the panel.
+  if (!plainEndOfBook && currentSpineIndex >= epub->getSpineItemsCount() && !RenderLock::peek()) {
+    automaticPageTurnActive = false;
+    clearQueuedPageTurns();
+    if (openEndOfBook()) return;
+    plainEndOfBook = true;
+    requestUpdate();
     return;
   }
 
@@ -1172,6 +1211,11 @@ void EpubReaderActivity::loop() {
 
   // ── Confirm: short press ─────────────────────────────────────────────────
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && !longPressConfirmConsumed) {
+    // Stay Here on the keys. A touch board taps it, and keeps Confirm for the menu.
+    if (hasReturnHint() && !mappedInput.hasTouch()) {
+      stayFromHint();
+      return;
+    }
     if (executeReaderAction(static_cast<CrossPointSettings::READER_ACTION>(SETTINGS.readerShortPressConfirm))) return;
   }
 
@@ -1187,10 +1231,10 @@ void EpubReaderActivity::loop() {
     longPressBackFired = false;
   }
 
-  // ── Back: short press (footnote aware) ───────────────────────────────────
+  // ── Back: short press (returns from a footnote or a jump first) ──────────
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) && !longPressBackConsumed) {
-    if (footnoteDepth > 0) {
-      restoreSavedPosition();
+    if (hasReturnHint()) {
+      returnFromHint();
       return;
     }
     if (executeReaderAction(static_cast<CrossPointSettings::READER_ACTION>(SETTINGS.readerShortPressBack))) return;
@@ -1400,6 +1444,21 @@ void EpubReaderActivity::loop() {
     }
   }
 
+  // ── A tap on Return or Stay Here (before pictures and tap zones) ─────────
+  if (hasReturnHint() && footnoteSelectIndex < 0) {
+    int tapX, tapY;
+    // The strip is thin and against the bezel: take taps from a finger's half-width above it.
+    constexpr int REACH = 16;
+    if (mappedInput.wasTapPoint(tapX, tapY) && tapY >= returnHintRect().y - REACH) {
+      if (tapX < renderer.getScreenWidth() / 2) {
+        returnFromHint();
+      } else {
+        stayFromHint();
+      }
+      return;
+    }
+  }
+
   // ── A tap on a picture opens it full screen (before the tap zones) ───────
   {
     int tapX, tapY;
@@ -1536,6 +1595,7 @@ void EpubReaderActivity::jumpToPublisherPage(const uint16_t index) {
     return;
   }
   LOG_DBG("ERS", "Go to page '%s': spine %u anchor '%s'", entry.label, entry.spineIndex, entry.anchor);
+  noteJump(/*offer=*/true);
   {
     RenderLock lock(*this);
     // Same route a footnote or TOC link takes: the render resolves the anchor
@@ -1593,6 +1653,7 @@ void EpubReaderActivity::jumpToPercent(int percent) {
     pendingSpineProgress = 1.0f;
   }
 
+  noteJump(/*offer=*/true);
   // Reset state so render() reloads and repositions on the target spine.
   {
     RenderLock lock(*this);
@@ -1783,6 +1844,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
               // Always reload, even for the current spine: re-selecting the chapter you're in
               // should go to its start, and subchapters in the same file differ only by anchor.
               const auto& chapter = std::get<ChapterResult>(result.data);
+              noteJump(/*offer=*/true);
               RenderLock lock(*this);
               pendingAnchor = chapter.tocIndex >= 0 ? epub->getTocItem(chapter.tocIndex).anchor : std::string();
               currentSpineIndex = chapter.spineIndex;
@@ -1822,6 +1884,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     case EpubReaderMenuActivity::MenuAction::SEARCH:
       openSearch();
       break;
+    case EpubReaderMenuActivity::MenuAction::RETURN_TO_PLACE:
+      returnToLastPlace();
+      break;
     case EpubReaderMenuActivity::MenuAction::BOOKMARKS: {
       const int currentSpinePageCount = section ? section->pageCount : 0;
       startActivityForResult(std::make_unique<EpubReaderBookmarksActivity>(renderer, mappedInput, epub, epub->getPath(),
@@ -1830,6 +1895,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
                                reloadBookmarkCache();
                                if (!result.isCancelled) {
                                  const auto& jump = std::get<SyncResult>(result.data);
+                                 noteJump(/*offer=*/true);
                                  RenderLock lock(*this);
                                  currentSpineIndex = jump.spineIndex;
                                  nextPageNumber = jump.page;
@@ -2063,6 +2129,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
                   [this](const ActivityResult& syncResult) {
                     if (syncResult.isCancelled) return;
                     const auto& sync = std::get<SyncResult>(syncResult.data);
+                    noteJump(/*offer=*/false);
                     RenderLock lock(*this);
                     currentSpineIndex = sync.spineIndex;
                     nextPageNumber = 0;
@@ -2104,6 +2171,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
               if (!result.isCancelled) {
                 const auto& sync = std::get<SyncResult>(result.data);
                 if (currentSpineIndex != sync.spineIndex || (section && section->currentPage != sync.page)) {
+                  noteJump(/*offer=*/false);
                   RenderLock lock(*this);
                   currentSpineIndex = sync.spineIndex;
                   nextPageNumber = sync.page;
@@ -2323,6 +2391,7 @@ bool EpubReaderActivity::drainQueuedPageTurns() {
 void EpubReaderActivity::pageTurn(bool isForwardTurn) {
   ReaderUtils::updateReadingSpeed(readingSpeedLastTurnMs);
   sessionPageTurns++;
+  jumpReturn.notePageTurn();
   READING_STATS.noteActivity();
   PowerHistory::recordReaderPageTurn();
   // Every path below ends in a render (a page, the next chapter's build pass or the end-of-book
@@ -2374,6 +2443,8 @@ void EpubReaderActivity::pageTurn(bool isForwardTurn) {
       }
     }
   }
+
+  if (isForwardTurn && openBookFinished()) return;
 
   // Persist reading-stats progress every few turns, on the main task (never from render(), which
   // races the stats store). updateProgress() debounces the actual SD write, so this only bounds
@@ -3066,6 +3137,7 @@ void EpubReaderActivity::openSearch() {
       return;
     }
     clearQueuedPageTurns();
+    noteJump(/*offer=*/true);
     RenderLock lock(*this);
     // Always reload, even within the current chapter: the offset resolves against
     // the section as it is laid out now (applyPendingPosition).
@@ -3083,6 +3155,7 @@ void EpubReaderActivity::openSearch() {
 
 void EpubReaderActivity::handleClippingJump(const ClippingJumpResult& jump) {
   clearQueuedPageTurns();
+  noteJump(/*offer=*/true);
   RenderLock lock(*this);
   int page = jump.page;
   if (jump.visibleTextOffset != UINT32_MAX && epub) {
@@ -3438,112 +3511,11 @@ void EpubReaderActivity::maskClippingHighlightsInGrayPlane() const {
 
 void EpubReaderActivity::computeOrientedMargins(int& orientedMarginTop, int& orientedMarginRight,
                                                 int& orientedMarginBottom, int& orientedMarginLeft) const {
-  renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
-                                   &orientedMarginLeft);
-  // The top status bar takes the top edge the same way the bottom bar takes
-  // the bottom one. Its height is 0 until something is placed on it, so the
-  // viewport (and with it the section-cache key) is unchanged for everyone else.
-  const uint8_t topStatusBarHeight = UITheme::getTopStatusBarHeight();
-  orientedMarginTop += std::max(SETTINGS.screenMargin, topStatusBarHeight);
-  orientedMarginLeft += SETTINGS.screenMargin;
-  orientedMarginRight += SETTINGS.screenMargin;
-
-  const uint8_t statusBarHeight = UITheme::getInstance().getStatusBarHeight();
-
-  // reserves space for automatic page turn indicator when no status bar or progress bar only
-  if (automaticPageTurnActive &&
-      (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight())) {
-    orientedMarginBottom +=
-        std::max(SETTINGS.screenMargin, static_cast<uint8_t>(statusBarHeight + UITheme::getStatusBarTextLaneHeight()));
-  } else {
-    orientedMarginBottom += std::max(SETTINGS.screenMargin, statusBarHeight);
-  }
-
-  // Status bars hidden via READER_ACTION_HIDE_STATUS_BAR: pagination must not
-  // change (top+bottom sum — and therefore the viewport/section-cache key —
-  // stays identical), so move half the difference between the strips the two
-  // bars would have used from the larger margin to the smaller, re-centring
-  // the text block in the freed space. With no top bar this is the classic
-  // "half the bottom strip moves up".
-  if (SETTINGS.statusBarHidden) {
-    const int bottomExtra = std::max(0, static_cast<int>(statusBarHeight) - SETTINGS.screenMargin);
-    const int topExtra = std::max(0, static_cast<int>(topStatusBarHeight) - SETTINGS.screenMargin);
-    const int shift = (bottomExtra - topExtra) / 2;
-    orientedMarginTop += shift;
-    orientedMarginBottom -= shift;
-  }
-
-  // Reserve space for the button-hint widgets so text never runs under them. The widgets
-  // always draw in portrait coords (forced), so the front hint bar sits on the physical
-  // portrait-bottom edge and the side boxes on the portrait-right edge (and portrait-left
-  // on X3). Map those physical edges to the current reading orientation and pad there.
-  // This shrinks the viewport, which is part of the section cache key, so toggling the
-  // hints reflows the chapter automatically (unless the text margins already cover them).
-  if (SETTINGS.showButtonHints != CrossPointSettings::BUTTON_HINTS_OFF) {
-    const auto& metrics = UITheme::getInstance().getMetrics();
-#if FREEINK_CAP_TOUCH
-    // The reader draws no front hint bar on the X4 Pro (no front buttons, and
-    // the strip belongs to the Full Touch action bar on the menu screens), so
-    // it reserves nothing for one. See renderButtonHints().
-    const int frontReserve = 0;
-#else
-    const int frontReserve = metrics.buttonHintsHeight;  // front hint bar thickness
-#endif
-    const int sideReserve = metrics.sideButtonHintsWidth + 6;  // side/power box strip
-    // Front-only modes draw just the front-button bar, so only it needs reserved space.
-    const bool sideHints = !CrossPointSettings::buttonHintsFrontOnly(SETTINGS.showButtonHints);
-    // X3 and X4 Pro draw a side box on BOTH portrait edges (one key per side);
-    // the X4 stacks both boxes on the portrait-right edge only.
-    const bool splitSide = gpio.sideKeysAreLeftRight();
-    const bool powerOnTop = gpio.powerKeyOnTopEdge();  // X3, EEGO A4
-    // Collect each edge's hint strip first, then let it overlap the plain text margin
-    // there: a margin already wider than the hints holds them, no extra padding.
-    int hintTop = 0, hintRight = 0, hintBottom = 0, hintLeft = 0;
-    switch (SETTINGS.orientation) {
-      case CrossPointSettings::PORTRAIT:
-        hintBottom += frontReserve;
-        if (sideHints) {
-          hintRight += sideReserve;
-          if (splitSide) hintLeft += sideReserve;
-        }
-        break;
-      case CrossPointSettings::INVERTED:
-        hintTop += frontReserve;
-        if (sideHints) {
-          hintLeft += sideReserve;
-          if (splitSide) hintRight += sideReserve;
-        }
-        break;
-      case CrossPointSettings::LANDSCAPE_CW:
-        hintLeft += frontReserve;
-        if (sideHints) {
-          hintBottom += sideReserve;
-          if (splitSide) hintTop += sideReserve;
-        }
-        break;
-      case CrossPointSettings::LANDSCAPE_CCW:
-        hintRight += frontReserve - 10;  // trimmed: front bar sits flush to the right bezel
-        if (sideHints) {
-          hintTop += sideReserve;
-          if (splitSide) hintBottom += sideReserve - 12;  // trimmed: left-edge box reserve
-          // A top-edge Power-button hint (X3, EEGO A4) maps to the left edge in landscape
-          // CCW. The X4 Pro's power hint stays on the portrait-right edge, covered by the
-          // base reserve.
-          if (powerOnTop) hintLeft += sideReserve;
-        }
-        break;
-    }
-    // Only the text-margin part of an edge can hold a hint. Left/right carry just the
-    // margin; top/bottom only when no status bar draws there (else the bar owns that
-    // strip, and the hint still stacks on top of it as before).
-    const int margin = SETTINGS.screenMargin;
-    const int topSlack = topStatusBarHeight == 0 ? margin : 0;
-    const int bottomSlack = (statusBarHeight == 0 && !automaticPageTurnActive) ? margin : 0;
-    orientedMarginTop += std::max(0, hintTop - topSlack);
-    orientedMarginRight += std::max(0, hintRight - margin);
-    orientedMarginBottom += std::max(0, hintBottom - bottomSlack);
-    orientedMarginLeft += std::max(0, hintLeft - margin);
-  }
+  const ReaderMargins margins = computeReaderMargins(renderer, automaticPageTurnActive);
+  orientedMarginTop = margins.top;
+  orientedMarginRight = margins.right;
+  orientedMarginBottom = margins.bottom;
+  orientedMarginLeft = margins.left;
 }
 
 void EpubReaderActivity::render(RenderLock&& lock) {
@@ -3602,7 +3574,13 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   // Show end of book screen. Do NOT record stats here: render() runs on the render task, and
   // mutating/saving READING_STATS off the main task races it and trips the storageMutex
   // priority-disinherit assert. Completion is recorded from loop() (main task) instead.
+  // The screen itself is EndOfBookActivity, opened by loop(); the text here stands in for it
+  // when there was no memory for one.
   if (currentSpineIndex == epub->getSpineItemsCount()) {
+    if (!plainEndOfBook) {
+      openGate.markPageRendered();
+      return;
+    }
     renderer.clearScreen();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_END_OF_BOOK), true, EpdFontFamily::BOLD);
     if (SETTINGS.darkMode) renderer.invertScreen();
@@ -4726,6 +4704,7 @@ void EpubReaderActivity::askJumpToRemote(const OpenPullRemote& remote) {
       KOReaderSyncStateStore::saveLastSyncedPosition(path, stored);
     }
 
+    noteJump(/*offer=*/false);
     {
       RenderLock lock(*this);
       currentSpineIndex = remote.spine;
@@ -5798,6 +5777,51 @@ void EpubReaderActivity::renderStatusBar() const {
   renderStatusBarTail(hintsActive);
 }
 
+Rect EpubReaderActivity::returnHintRect() const {
+  int ot, or_, ob, ol;
+  renderer.getOrientedViewableTRBL(&ot, &or_, &ob, &ol);
+  const int statusH = UITheme::getInstance().getStatusBarHeight();
+  // Sized from the font so the line is not clipped.
+  const int hintH = std::max({statusH, ReaderUtils::FOOTNOTE_HINT_HEIGHT, renderer.getLineHeight(UI_10_FONT_ID) + 4});
+  return Rect{0, renderer.getScreenHeight() - ob - hintH, renderer.getScreenWidth(), hintH};
+}
+
+void EpubReaderActivity::drawReturnHint() const {
+  const Rect strip = returnHintRect();
+#if !FREEINK_CAP_TOUCH
+  // Portrait: the keys are right below, so each label goes over its own (mapLabels follows a
+  // remap). In the other orientations that bar would lie across the text.
+  if (renderer.getOrientation() == GfxRenderer::Orientation::Portrait) {
+    renderer.fillRect(strip.x, strip.y, strip.width, renderer.getScreenHeight() - strip.y, false);
+    const auto labels = mappedInput.mapLabels(tr(STR_FOOTNOTE_RETURN), tr(STR_STAY_HERE), "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    return;
+  }
+#endif
+  // The look of the touch boards' action bar (ActionBar::draw): outlined, flush with the bottom
+  // edge, two sharing the width. Lower than that bar, which would cover the last line of text.
+  constexpr int SIDE_MARGIN = 12;
+  constexpr int GAP = 10;
+  constexpr int CORNER_RADIUS = 6;
+  const int bottom = renderer.getScreenHeight();
+  const int buttonH = bottom - strip.y;
+  const int buttonW = (strip.width - 2 * SIDE_MARGIN - GAP) / 2;
+  const int textY = strip.y + (buttonH - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+  const bool rounded = SETTINGS.uiTheme != CrossPointSettings::CLASSIC;
+  renderer.fillRect(strip.x, strip.y, strip.width, buttonH, false);
+  const auto button = [&](const int x, const char* label) {
+    if (rounded) {
+      renderer.drawRoundedRect(x, strip.y, buttonW, buttonH, 1, CORNER_RADIUS, true, true, false, false, true);
+    } else {
+      renderer.drawRect(x, strip.y, buttonW, buttonH);
+    }
+    const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
+    renderer.drawText(UI_10_FONT_ID, x + (buttonW - textW) / 2, textY, label);
+  };
+  button(strip.x + SIDE_MARGIN, tr(STR_FOOTNOTE_RETURN));
+  button(strip.x + SIDE_MARGIN + buttonW + GAP, tr(STR_STAY_HERE));
+}
+
 // Footnote-return hint / button hints strip below the bar; drawn whether or
 // not the status bar itself is shown.
 void EpubReaderActivity::renderStatusBarTail(const bool hintsActive) const {
@@ -5814,14 +5838,8 @@ void EpubReaderActivity::renderStatusBarTail(const bool hintsActive) const {
     renderer.drawCenteredText(
         UI_10_FONT_ID, y + (hintH - lineH) / 2,
         mappedInput.hasTouch() ? tr(STR_FOOTNOTE_SELECT_HINT_TOUCH) : tr(STR_FOOTNOTE_SELECT_HINT), false);
-  } else if (footnoteDepth > 0) {
-    int ot, or_, ob, ol;
-    renderer.getOrientedViewableTRBL(&ot, &or_, &ob, &ol);
-    const int statusH = UITheme::getInstance().getStatusBarHeight();
-    const int hintH = std::max(statusH, ReaderUtils::FOOTNOTE_HINT_HEIGHT);
-    const int y = renderer.getScreenHeight() - ob - hintH;
-    renderer.fillRect(0, y, renderer.getScreenWidth(), hintH, true);
-    renderer.drawCenteredText(UI_10_FONT_ID, y + (hintH - 12) / 2, tr(STR_FOOTNOTE_RETURN), false);
+  } else if (hasReturnHint()) {
+    drawReturnHint();
   } else if (hintsActive) {
     // Footnote return hint takes the bottom slot while reading a footnote; otherwise
     // show the button-action hints.
@@ -5952,6 +5970,8 @@ void EpubReaderActivity::navigateToHref(const std::string& hrefStr, const bool s
         LOG_ERR("ERS", "Could not inspect contents source for link: %s", hrefStr.c_str());
       }
       saveReturnPosition = !contentsNavigation;
+      // Keeps a return already on offer (a jump to the contents page, then a link from it).
+      if (contentsNavigation && footnoteDepth == 0) jumpReturn.noteJump(currentPlace(), /*offer=*/false);
     }
     if (saveReturnPosition && footnoteDepth < MAX_FOOTNOTE_DEPTH) {
       savedPositions[footnoteDepth] = {currentSpineIndex, section->currentPage};
@@ -5983,6 +6003,80 @@ void EpubReaderActivity::restoreSavedPosition() {
   requestUpdate();
 }
 
+JumpReturn::Place EpubReaderActivity::currentPlace() const {
+  JumpReturn::Place place;
+  if (!epub || currentSpineIndex < 0 || currentSpineIndex >= epub->getSpineItemsCount()) return place;
+  place.spineIndex = currentSpineIndex;
+  place.page = section ? section->currentPage : nextPageNumber;
+  // A chapter still being laid out has no final count and no offset table yet.
+  if (section && !section->hasActiveBuild() && place.page >= 0 && place.page < section->pageCount) {
+    place.pageCount = section->pageCount;
+    place.visibleTextOffset =
+        section->getVisibleTextOffsetForPage(static_cast<uint16_t>(place.page)).value_or(UINT32_MAX);
+  }
+  return place;
+}
+
+void EpubReaderActivity::noteJump(const bool offer) {
+  RenderLock lock(*this);  // the render task may be loading or replacing the section
+  if (footnoteDepth > 0) {
+    // Back still unwinds the footnote after a chapter skip. A deliberate jump leaves the
+    // footnote for good, so the page to return to is the one the first link was on.
+    if (!offer) return;
+    const SavedPosition& start = savedPositions[0];
+    footnoteDepth = 0;
+    jumpReturn.noteJump({start.spineIndex, start.pageNumber, 0, UINT32_MAX}, true);
+    return;
+  }
+  jumpReturn.noteJump(currentPlace(), offer);
+}
+
+void EpubReaderActivity::returnToLastPlace() {
+  if (!epub || !jumpReturn.available()) return;
+  clearQueuedPageTurns();
+  {
+    RenderLock lock(*this);
+    const JumpReturn::Place to = jumpReturn.swap(currentPlace());
+    LOG_DBG("ERS", "Back to spine %d page %d/%d", to.spineIndex, to.page, to.pageCount);
+    footnoteDepth = 0;
+    currentSpineIndex = to.spineIndex;
+    nextPageNumber = to.page;
+    pendingAnchor.clear();
+    pendingPageJump.reset();
+    pendingPercentJump = false;
+    cachedChapterTotalPageCount = 0;
+    // Same layout: the page as recorded. Laid out again since (font, margins, rotation): the
+    // page that now holds the text it started with.
+    const bool sameLayout = to.pageCount == 0 || Section::readCachedPageCount(Section::cacheFilePath(
+                                                     epub->getCachePath(), to.spineIndex)) == to.pageCount;
+    pendingVisibleOffset = sameLayout ? UINT32_MAX : to.visibleTextOffset;
+    section.reset();
+  }
+  requestUpdate();
+}
+
+void EpubReaderActivity::returnFromHint() {
+  if (footnoteDepth > 0) {
+    restoreSavedPosition();
+  } else {
+    returnToLastPlace();
+  }
+}
+
+void EpubReaderActivity::stayFromHint() {
+  {
+    RenderLock lock(*this);  // the render task draws the hint from this state
+    if (footnoteDepth > 0) {
+      // Staying in a footnote: the page its first link was on becomes the last place.
+      const SavedPosition& start = savedPositions[0];
+      footnoteDepth = 0;
+      jumpReturn.noteJump({start.spineIndex, start.pageNumber, 0, UINT32_MAX}, false);
+    }
+    jumpReturn.settle();
+  }
+  requestUpdate();
+}
+
 void EpubReaderActivity::openReaderMenu() {
   const int currentPage = section ? section->currentPage + 1 : 0;
   const int totalPages = section ? section->pageCount : 0;
@@ -6010,7 +6104,8 @@ void EpubReaderActivity::openReaderMenu() {
 
   auto menuActivity = std::make_unique<EpubReaderMenuActivity>(
       renderer, mappedInput, epub->getTitle(), currentPage, totalPages, bookProgressPercent, SETTINGS.orientation,
-      currentPageHasFootnotes, syncProvider, timeLeftChapter, timeLeftBook, publisherPageCount > 0);
+      currentPageHasFootnotes, syncProvider, timeLeftChapter, timeLeftBook, publisherPageCount > 0,
+      jumpReturn.available());
   // Chapter under the book title: the same TOC lookup the status bar makes.
   // One short string, owned by the menu and freed with it.
   if (const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex); tocIndex != -1) {
@@ -6124,6 +6219,7 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
         return true;
       }
       lastPageTurnTime = millis();
+      noteJump(/*offer=*/false);
       RenderLock lock(*this);
       nextPageNumber = 0;
       currentSpineIndex++;
@@ -6135,6 +6231,7 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
     case A::READER_ACTION_SKIP_CHAPTER_BACK: {
       if (currentSpineIndex > 0) {
         lastPageTurnTime = millis();
+        noteJump(/*offer=*/false);
         RenderLock lock(*this);
         nextPageNumber = 0;
         currentSpineIndex--;
@@ -6197,6 +6294,13 @@ bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION a
       return true;
     case A::READER_ACTION_FONT_LAYOUT:
       onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction::FONT_LAYOUT);
+      return true;
+    case A::READER_ACTION_RETURN_TO_PLACE:
+      if (hasReturnHint()) {
+        returnFromHint();
+      } else {
+        returnToLastPlace();
+      }
       return true;
 
     case A::READER_ACTION_FORCE_REFRESH: {

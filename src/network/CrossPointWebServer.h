@@ -177,6 +177,12 @@ class CrossPointWebServer {
   void handleBookFusionLink() const;        // POST /api/bookfusion/link   (form: path, id, cover)
   void handleBookFusionUnlink() const;      // POST /api/bookfusion/unlink (form: path)
 
+  // To Be Read list (CrossPointWebServerTbr.cpp)
+  void handleTbrPage() const;     // GET  /tbr
+  void handleGetTbr() const;      // GET  /api/tbr
+  void handlePostTbr() const;     // POST /api/tbr {"paths":[...]} -> the whole list, in order
+  void handleTbrLibrary() const;  // GET  /api/tbr/library -> every book on the card
+
   // Sleep themes (CrossPointWebServerSleepThemes.cpp)
   void handleSleepThemesPage() const;  // GET /sleep-themes
   void handleSleepThemeVars() const;   // GET /api/sleep-theme/vars

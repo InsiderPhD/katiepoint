@@ -187,6 +187,8 @@ class Epub {
   BookMetadataCache::TocEntry getTocItem(int tocIndex) const;
   int getSpineItemsCount() const;
   int getTocItemsCount() const;
+  // Every TOC entry's 1-based level into `out` (getTocItemsCount() bytes). False on a read error.
+  bool readTocLevels(uint8_t* out) const;
   int getSpineIndexForTocIndex(int tocIndex) const;
   int getTocIndexForSpineIndex(int spineIndex) const;
   // Whether spine item `spineIndex` is a contents page: the EPUB 3 nav document, or a chapter

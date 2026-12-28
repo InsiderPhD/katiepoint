@@ -27,6 +27,7 @@
 #include "LibraryScan.h"
 #include "ReadingStatsDetailActivity.h"
 #include "RecentBooksStore.h"
+#include "TbrStore.h"
 #include "activities/settings/HardcoverBookActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/bookfusion24.h"
@@ -346,6 +347,37 @@ bool LibraryActivity::indexedPath(const uint16_t ordinal, std::string& out) {
   return folderOffsets ? index.readPath(record, out, folderOffsets.get(), folderStride) : index.readPath(record, out);
 }
 
+namespace {
+struct TbrLookup {
+  std::vector<uint64_t> hashes;
+  std::vector<uint16_t> ordinals;
+  static bool match(void* context, const uint16_t ordinal, const uint64_t hash) {
+    auto& self = *static_cast<TbrLookup*>(context);
+    for (size_t i = 0; i < self.hashes.size(); i++) {
+      if (self.hashes[i] == hash) self.ordinals[i] = ordinal;
+    }
+    return true;
+  }
+};
+
+// The To Be Read list to the front of `rows`, in its own order; the rest keep theirs.
+bool moveTbrToFront(library::LibraryIndexFile& index, uint16_t* rows, const uint16_t count) {
+  // Heap: 10 bytes per listed book (at most TbrStore::MAX_ENTRIES), over the stack budget.
+  TbrLookup lookup;
+  const std::vector<std::string> paths = TbrStore::paths();
+  if (paths.empty()) return true;
+  lookup.hashes.reserve(paths.size());
+  for (const std::string& path : paths) lookup.hashes.push_back(library::clixPathHash(path.data(), path.size()));
+  lookup.ordinals.assign(paths.size(), UINT16_MAX);
+  if (!index.forEachPathHash(&TbrLookup::match, &lookup)) return false;
+  for (size_t i = lookup.ordinals.size(); i-- > 0;) {
+    uint16_t* row = std::find(rows, rows + count, lookup.ordinals[i]);
+    if (row != rows + count) std::rotate(rows, row, row + 1);
+  }
+  return true;
+}
+}  // namespace
+
 bool LibraryActivity::rebuildView() {
   const uint16_t n = index.bookCount();
   if (n == 0) {
@@ -371,6 +403,9 @@ bool LibraryActivity::rebuildView() {
     case SortMode::SeriesIndexAsc:  // never offered by this screen; title order
       ok = index.readOrder(SortOrder::TitleAsc, rows.get());
       if (ok && currentSort == SortMode::AlphabeticDesc) std::reverse(rows.get(), rows.get() + n);
+      break;
+    case SortMode::Tbr:
+      ok = index.readOrder(SortOrder::TitleAsc, rows.get()) && moveTbrToFront(index, rows.get(), n);
       break;
     case SortMode::AuthorAsc:
     case SortMode::AuthorDesc:
@@ -707,6 +742,8 @@ void LibraryActivity::rebuildSortedIndices() {
   // RecentBooksStore is capped at 10 entries (RecentBooksStore.cpp:18) — linear lookup is fine.
   const auto& recents = RECENT_BOOKS.getBooks();
 
+  const std::vector<std::string> tbr = currentSort == SortMode::Tbr ? TbrStore::paths() : std::vector<std::string>{};
+
   std::vector<SortEntry> entries;
   entries.reserve(bookPaths.size());
   for (size_t i = 0; i < bookPaths.size(); i++) {
@@ -718,6 +755,9 @@ void LibraryActivity::rebuildSortedIndices() {
     e.hasBfBadge = bfBadgeCacheReady ? bfBadgeCache[i] : false;
     e.progressPercent = -1;
     e.lastOpenedRank = LAST_OPENED_NEVER;
+    if (const auto it = std::find(tbr.begin(), tbr.end(), bookPaths[i]); it != tbr.end()) {
+      e.tbrRank = static_cast<uint16_t>(it - tbr.begin());
+    }
     for (size_t r = 0; r < recents.size(); r++) {
       if (recents[r].path == bookPaths[i]) {
         e.progressPercent = recents[r].progressPercent;
@@ -1548,6 +1588,10 @@ void LibraryActivity::dispatchBookAction(BookContextMenu::Action action, const s
       RECENT_BOOKS.saveToFile();
       reloadAfterMutation();
       break;
+    case BookContextMenu::Action::Tbr:
+      TbrStore::toggle(path, contextMenu.title(), contextMenu.author());
+      reloadAfterMutation();  // the TBR sort changes
+      break;
     case BookContextMenu::Action::Pin:
       RECENT_BOOKS.togglePin(path);
       reloadAfterMutation();
@@ -1578,6 +1622,7 @@ void LibraryActivity::dispatchBookAction(BookContextMenu::Action action, const s
                                  }
                                  Storage.remove(path.c_str());
                                  RECENT_BOOKS.removeBook(path);
+                                 TbrStore::remove(path);
                                  RECENT_BOOKS.saveToFile();
                                  // The persisted indexes still list the file (SdFat does not
                                  // touch the folder's mtime on remove), as GroupBrowser's

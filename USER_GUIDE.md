@@ -153,7 +153,7 @@ This behaviour is configurable. By default long-press skips chapters; you can ch
 
 ### System Navigation
 
-- **Return Home:** press **Back**.
+- **Return Home:** press **Back**. Just after a jump, Back returns to the page you came from first (see **[Going back after a jump](#going-back-after-a-jump)**).
 - **Return to Browse Files:** press and *hold* **Back**.
 - **Reader Menu:** press **Confirm** (see **[The Reader Menu](#7-the-reader-menu)**).
 
@@ -303,7 +303,7 @@ A file/folder browser over the SD card.
 
 - **Navigate:** **Left/Up** and **Right/Down** move the cursor; long-press to jump a full page.
 - **Open:** **Confirm** opens a folder or reads a book.
-- **Book Options:** hold **Confirm** on a *book* row to open its **Book Options** popup — *Book Info, Mark as Read, Reset Progress, Remove from Recents, Delete from Device*, plus *Delete Clippings* when that book has clippings and *Delete Book Cache* in Developer Mode.
+- **Book Options:** hold **Confirm** on a *book* row to open its **Book Options** popup — *Book Info, Mark as Read, Reset Progress, Add to TBR, Remove from Recents, Delete from Device*, plus *Delete Clippings* when that book has clippings and *Delete Book Cache* in Developer Mode.
 - **Delete:** hold and release **Confirm** on a *folder* or non-book file to delete it (with a confirm/cancel prompt). Books are deleted from the Book Options popup instead.
 - **Progress column:** each row shows a right-aligned marker — `X` (finished, ≥90%), a percentage like `21%` (in progress), or blank (unopened / directory).
 - A **`& `** prefix marks books linked to your BookFusion account.
@@ -327,7 +327,7 @@ Tags / Authors / Series present a list of groups; open a group to see its books.
 
 ### Sorting
 
-Lists (Library, Recent Books, File Browser) are sortable. **Short-press Power** opens the **Sort Menu**; the chosen mode persists across reboots. Modes include: Name A–Z / Z–A, Author A–Z / Z–A, Recently / Least-recently opened, Most / Least read, Newest / Oldest on device, Date added, **BookFusion first / last**, and **Tag A–Z / Z–A**.
+Lists (Library, Recent Books, File Browser) are sortable. **Short-press Power** opens the **Sort Menu**; the chosen mode persists across reboots. Modes include: Name A–Z / Z–A, Author A–Z / Z–A, Recently / Least-recently opened, Most / Least read, Newest / Oldest on device, Date added, **BookFusion first / last**, **Tag A–Z / Z–A**, and **TBR** (your To Be Read list first, in its order, then the rest by name).
 
 <img src="docs/images/user-guide/sort-menu.png" alt="Sort menu listing all sort modes with Most read selected" width="300">
 
@@ -348,7 +348,8 @@ Available actions:
 
 | Action | What it does |
 |--------|--------------|
-| **Select Chapter** | Table of contents — jump to any chapter. |
+| **Select Chapter** | Table of contents — jump to any chapter. Nested contents fold (see **[Folding chapter lists](#folding-chapter-lists)**). |
+| **Return to Last Place** | *(shown after a jump)* Return to the page you were reading. Choosing it again swaps you back. |
 | **Footnotes** | *(shown only when the page has footnotes)* Pick a footnote on the page and jump to it (see [Footnotes](#footnotes)). |
 | **Orientation** | Cycles orientation in place (Portrait / Landscape CW / Inverted / Landscape CCW). |
 | **Show Button Hints** | Cycles the on-screen button-hint mode in place. |
@@ -384,6 +385,34 @@ Rows marked *in place* cycle their value without closing the menu. Rows marked *
 
 <img src="docs/images/user-guide/book-info.png" alt="Book Info panel with cover, author, lists, publisher, progress, and full description" width="300">
 
+### Folding chapter lists
+
+When a book's contents are nested — an omnibus, a Bible, a textbook — **Select Chapter** opens with only the branch you are reading unfolded, and entries with something under them show **+** or **−** on the right.
+
+- **Buttons:** the side buttons move up and down; **Left** folds the selected entry (or goes to the entry it sits under), **Right** unfolds it. **Confirm** jumps to the selected entry, folded or not.
+- **Touch:** tap the **+** or **−** to fold or unfold; tap the title to jump.
+
+A book with a flat list of chapters works as before.
+
+### Going back after a jump
+
+After you jump somewhere else in the book (a chapter, a bookmark, a clipping, a percentage, a page number or a search result), the bottom of the screen offers two buttons:
+
+- **Return** takes you back to where you were reading. Tap it, or press **Back**.
+- **Stay Here** puts the buttons away and leaves you on the new page. Tap it, or press **Confirm** on a reader with front buttons.
+
+Turning three pages counts as staying. After either, Back closes the book again.
+
+The place is still kept after that: choose **Return to Last Place** in the reader menu, or bind **Last Place** in **[Reader Controls](#reader-tab)**. It also covers chapter skips and positions pulled by sync. It is forgotten when you close the book or the device sleeps.
+
+### The end of the book
+
+When a page turn takes an EPUB to 95%, the point where it counts as finished, a **Book Finished** screen shows the book's cover, how long you spent reading it, on how many days, and when you started and finished. It appears once per book; **Continue Reading** or **Back** goes on to your next page. The same screen comes up again after the last page. From there:
+
+- **Read Next in Series** opens the next book of the series, preferring one you have not finished. The series comes from the book's own details, and the book is found through the Library, so open the **Library** once after adding books.
+- **Rate this book on Hardcover** appears when Hardcover is set up.
+- **Home** closes the book. After the last page, **Back** returns to it.
+
 ### Footnotes
 
 **Settings → Reader → Footnotes** chooses how footnotes appear:
@@ -397,7 +426,7 @@ Rows marked *in place* cycle their value without closing the menu. Rows marked *
 - If it has several, the first reference marker on the page is highlighted. **Left/Right** (or the side buttons, or a page-turn remote) move the highlight from marker to marker, **Confirm** (or a short press of Power) opens the highlighted footnote, and **Back** puts the page back as it was. On the X4 Pro, tap a marker to open it; a tap anywhere else cancels.
 - On a page where a marker could not be matched to its footnote (for example the tail of a long note carried over from the previous page), the footnote list opens instead.
 
-While you are reading a footnote the bottom of the screen shows **Back to Page**: press **Back** to return to the page you came from. Following a link inside a footnote stacks up to three levels deep, and Back unwinds them one at a time.
+While you are reading a footnote the bottom of the screen shows **Return** and **Stay Here**: press **Back** or tap **Return** to go to the page you came from, or choose **Stay Here** to read on from the footnote. Following a link inside a footnote stacks up to three levels deep, and Back unwinds them one at a time.
 
 ---
 
@@ -405,6 +434,19 @@ While you are reading a footnote the bottom of the screen shows **Back to Page**
 
 - **Bookmarks** mark a page so you can jump back to it. Add one with the reader menu's **Add Bookmark** (or bind **Bookmark** to a button / long-press / short-Power). View and jump via **Bookmarks**.
 - **Clippings** save passages of text from a book. Use **Save Clipping** while reading, then **View Clippings** to review them. Clippings are text-only.
+
+**Saved** on the Home screen holds your **Highlights** (the clippings of every book), your **Vocabulary** and your **To Be Read** list.
+
+### To Be Read list
+
+Hold a book in any list and choose **Add to TBR** (up to 50 books). **Saved → To Be Read** shows them in reading order:
+
+- **Move a book:** the front **^** and **v** keys move the selected book; the side keys move the cursor. On touch boards, tap the arrows beside a book.
+- **Fill it from Hardcover:** with a Hardcover key set up, **Sync** adds the books on your *Want to Read* shelf that are on this card (see [docs/user-guide/hardcover.md](docs/user-guide/hardcover.md)). On readers with front keys, **^** and **v** then become **Sync** and **Move**: press **Move**, step the book up or down with either pair of keys, and press **Done**.
+- **Edit it in a browser:** the web UI's **To Be Read** tab searches the books on the card, adds them, and drags the list into order.
+- **Open** starts reading it. **Hold Confirm** (or long-tap) takes it off the list.
+- When you finish a book, the end-of-book screen offers the first one as **Read Next on Your TBR**, beside the next in the series, and the finished book leaves the list. **Add Next in Series to TBR** saves the next one for later.
+- **On the sleep screen:** the **Up next** sleep theme shows the first book on the list, big, with the two after it.
 
 When saving a clipping you pick the start and end lines directly on the page — the selected passage is shown highlighted:
 
@@ -674,6 +716,7 @@ Settings opens on a list of sections: **Display**, **Sleep**, **Reader**, **Cont
 - **Sleep Theme** — the sleep screen, chosen from the themes on the SD card or fetched from the theme store (see **[Sleep Screen](#13-sleep-screen)**).
 - **Seamless Sleep Screen** — Never / After Timeout / Always.
 - **Full Refresh Before Sleep** — off by default: the sleep screen replaces the page directly, with one full refresh. On: an "Entering sleep" message is shown with an extra full refresh first, which clears any faint marks left from reading before the sleep screen is drawn, at the cost of about a second per sleep.
+- **Prepare Books While Charging** — off by default. On: when the device sleeps while plugged in, it first lays out the chapters of the book you are reading and of your other unfinished recent EPUBs, behind the sleep screen, so chapters open without *Indexing*. A press of Power stops it and wakes the device; unplugging stops it and lets the device sleep. On the X3 and X4 it also runs when you plug in a sleeping device. The other boards cannot see the cable while asleep (the Picco can), so plug in before they sleep. It needs 128 MB free on the SD card. The X3 cannot tell a full battery from an unplugged one, so there it stops once the battery is full.
 - **Refresh Frequency** — full-refresh every 1 / 5 / 10 / 15 / 30 pages (reduces ghosting).
 - **UI Theme** — Classic / Lyra / Lyra Extended / Lyra Carousel / Dashboard / Bookshelf / Licorice (see **[Home Screen](#3-home-screen)**).
 - **Sunlight Fading Fix** — software fix for white X4 units fading in direct sunlight.
@@ -709,7 +752,7 @@ Settings opens on a list of sections: **Display**, **Sleep**, **Reader**, **Cont
 
 - **Customise Status Bar** *(action)* — see below.
 - **Dictionary** *(action)* — pick the offline StarDict dictionary used for word lookups, or **None** to disable them. Only listed once at least one usable dictionary folder exists under `/dictionaries/`. See **[Dictionary Lookup](#dictionary-lookup)**.
-- **Reader Controls** *(action)* — bind a **short-press** and **long-press** action to every reader control. Choose from Next/Previous Page, Chapter Forward/Back, Menu, Home, Files, Sync, Bookmark, Force Refresh, Dark Mode, Screenshot, Footnotes, Auto Page Turn, Statistics, Bionic Reading, Button Hints, Rotate Screen, Rotate 180° *(turns the page upside down: Portrait ↔ Inverted, Landscape CW ↔ CCW)*, Create Clipping, Bluetooth Remote, Hide Status Bar, Look Up, Light *(boards with a frontlight: turns the light off, or back on at its last brightness)*, Select Chapter *(opens the chapter list straight from the page, in EPUB and XTC books)*, Disable Page-Turn Gestures *(X4 Pro: pauses, or resumes, the tap zones bound to Next/Previous Page and the up/down page-turn swipes; menus, holds, the Back swipe, the home pad and the side keys keep working, and the pause is remembered until you toggle it again)*, or None. (Sleep isn't in the list — a long press of **Power** always sleeps.) Bindings attach to *logical* button roles, so they survive front-button remaps. On the X4 Pro the same screen also binds the **tap** and **hold** zones (left / middle / right) and the **home pad** (tap, double tap and hold). **Confirm** on a row opens the list of actions, each with a one-line description; **Back** saves.
+- **Reader Controls** *(action)* — bind a **short-press** and **long-press** action to every reader control. Choose from Next/Previous Page, Chapter Forward/Back, Menu, Home, Files, Sync, Bookmark, Force Refresh, Dark Mode, Screenshot, Footnotes, Auto Page Turn, Statistics, Bionic Reading, Button Hints, Rotate Screen, Rotate 180° *(turns the page upside down: Portrait ↔ Inverted, Landscape CW ↔ CCW)*, Create Clipping, Bluetooth Remote, Hide Status Bar, Look Up, Light *(boards with a frontlight: turns the light off, or back on at its last brightness)*, Select Chapter *(opens the chapter list straight from the page, in EPUB and XTC books)*, Last Place *(returns to where you were before the last jump)*, Disable Page-Turn Gestures *(X4 Pro: pauses, or resumes, the tap zones bound to Next/Previous Page and the up/down page-turn swipes; menus, holds, the Back swipe, the home pad and the side keys keep working, and the pause is remembered until you toggle it again)*, or None. (Sleep isn't in the list — a long press of **Power** always sleeps.) Bindings attach to *logical* button roles, so they survive front-button remaps. On the X4 Pro the same screen also binds the **tap** and **hold** zones (left / middle / right) and the **home pad** (tap, double tap and hold). **Confirm** on a row opens the list of actions, each with a one-line description; **Back** saves.
 
   <p>
   <img src="docs/images/user-guide/reader-controls.png" alt="Reader Controls screen listing short- and long-press bindings for every reader button" width="300">

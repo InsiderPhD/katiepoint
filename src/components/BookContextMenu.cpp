@@ -38,6 +38,7 @@ int collectActions(Action* out, const bool syncable, const bool hardcover, const
   out[n++] = Action::MarkRead;
   if (syncable) out[n++] = Action::SyncBook;
   if (dev && hardcover) out[n++] = Action::Hardcover;
+  out[n++] = Action::Tbr;
   if (UITheme::getInstance().getMetrics().homePinnedBooks) out[n++] = Action::Pin;
   out[n++] = Action::Shelve;
   out[n++] = Action::Delete;
@@ -45,8 +46,10 @@ int collectActions(Action* out, const bool syncable, const bool hardcover, const
   return n;
 }
 
-const char* labelForAction(Action action, const std::string& path) {
+const char* labelForAction(Action action, const std::string& path, const TbrStore::State tbr) {
   switch (action) {
+    case Action::Tbr:
+      return UITheme::tbrOptionLabel(tbr);
     case Action::Pin:
       return RECENT_BOOKS.isPinned(path) ? tr(STR_UNPIN_FROM_SHELF) : tr(STR_PIN_TO_SHELF);
     case Action::MarkRead:
@@ -118,6 +121,7 @@ bool BookContextMenu::checkLongPress(const MappedInputManager& input, std::strin
   progressPercent_ = progressPercent;
   // Once per open: it reads the book's BookFusion id sidecar.
   syncable_ = SyncBookLauncher::canSync(path_);
+  tbr_ = TbrStore::stateOf(path_);
   hardcover_ = SETTINGS.devMode != 0 && HC_TOKEN_STORE.hasToken() && FsHelpers::hasEpubExtension(path_);
   debugPage_ = false;
   return true;
@@ -157,7 +161,7 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
     // Yolo Selection pressed-state feedback: highlight the row under the
     // resting finger (the host redraws every pass). Nothing is injected for a
     // press, so there is no release to swallow; the lift decides below.
-    const int row = (tapY - optionsTopY_) / OPTION_ROW_H;
+    const int row = (tapY - optionsTopY_) / optionRowH_;
     const bool insidePopup = tapX >= popupX_ && tapX < popupX_ + popupW_ && tapY >= popupY_ && tapY < popupY_ + popupH_;
     if (CrossPointSettings::FULL_TOUCH_UI && insidePopup && tapY >= optionsTopY_ && row >= 0 && row < actionCount) {
       selectedIndex_ = row;
@@ -172,7 +176,7 @@ bool BookContextMenu::handleInput(ButtonNavigator& nav, const MappedInputManager
       return true;
     }
     if (CrossPointSettings::FULL_TOUCH_UI) {
-      const int row = (tapY - optionsTopY_) / OPTION_ROW_H;
+      const int row = (tapY - optionsTopY_) / optionRowH_;
       const bool onRow = tapY >= optionsTopY_ && row >= 0 && row < actionCount;
       if (onRow && TouchListNav::tapActivates(input, contact, row, selectedIndex_)) {
         // Highlight the tapped row (already there unless Yolo Selection) and
@@ -234,11 +238,6 @@ void BookContextMenu::render(GfxRenderer& renderer) const {
   constexpr int BORDER = 2;
   constexpr int H_PAD = 14;
   constexpr int INFO_H = 28;
-#if FREEINK_CAP_TOUCH
-  constexpr int OPTION_H = OPTION_ROW_H;  // shared with handleInput's tap-row mapping
-#else
-  constexpr int OPTION_H = 34;
-#endif
   constexpr int LINE_V_PAD = 6;
 
   const auto titleLines = renderer.wrappedText(UI_10_FONT_ID, title_.c_str(), POPUP_W - H_PAD * 2, 2);
@@ -273,6 +272,7 @@ void BookContextMenu::render(GfxRenderer& renderer) const {
   const int actionCount = collectActions(actions, syncable_, hardcover_, debugPage_);
 
   const int infoBlockH = infoCount * INFO_H;
+  const int OPTION_H = UITheme::popupOptionHeight(pageHeight - TITLE_H - infoBlockH - H_PAD, actionCount);
   const int POPUP_H = TITLE_H + infoBlockH + actionCount * OPTION_H + H_PAD;
   const int px = (pageWidth - POPUP_W) / 2;
   const int py = (pageHeight - POPUP_H) / 2;
@@ -283,6 +283,7 @@ void BookContextMenu::render(GfxRenderer& renderer) const {
   popupW_ = POPUP_W;
   popupH_ = POPUP_H;
   optionsTopY_ = py + TITLE_H + infoBlockH;
+  optionRowH_ = OPTION_H;
   popupRectValid_ = true;
 #endif
 
@@ -306,8 +307,8 @@ void BookContextMenu::render(GfxRenderer& renderer) const {
     if (i == selectedIndex_) {
       renderer.fillRect(px + BORDER, optY, POPUP_W - BORDER * 2, OPTION_H, true);
     }
-    renderer.drawText(UI_10_FONT_ID, px + H_PAD * 2, optY + (OPTION_H - lineH) / 2, labelForAction(actions[i], path_),
-                      i != selectedIndex_);
+    renderer.drawText(UI_10_FONT_ID, px + H_PAD * 2, optY + (OPTION_H - lineH) / 2,
+                      labelForAction(actions[i], path_, tbr_), i != selectedIndex_);
   }
 }
 

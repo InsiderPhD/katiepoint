@@ -447,6 +447,8 @@ class CrossPointSettings {
     READER_ACTION_CLIPPING_LIST = 34,
     READER_ACTION_GO_TO_PERCENT = 35,
     READER_ACTION_FONT_LAYOUT = 36,
+    // Back to the page read before the last jump (and there again). EPUB only.
+    READER_ACTION_RETURN_TO_PLACE = 37,
     READER_ACTION_COUNT
   };
 
@@ -973,6 +975,9 @@ class CrossPointSettings {
   // scrubs reading residue before the sleep screen paints. Off: no popup, the
   // sleep screen's own full refresh is the only one (about a second faster).
   uint8_t sleepFullRefresh = 0;
+  // Prepare Books While Charging: a sleep on the charger first lays out the
+  // unfinished recent books behind the sleep screen (ChargePrepare).
+  uint8_t prepareWhileCharging = 0;
   // Tilt-based page turning (X3 only — requires QMI8658 IMU)
   uint8_t tiltPageTurn = TILT_OFF;
   // Tilt "Next Page Only": either tilt direction advances, so the device can be

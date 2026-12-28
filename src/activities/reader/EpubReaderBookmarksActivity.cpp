@@ -1,5 +1,6 @@
 #include "EpubReaderBookmarksActivity.h"
 
+#include <Epub/Section.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 
+#include "CrossPointState.h"
 #include "MappedInputManager.h"
 #include "ProgressMapper.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -40,10 +42,24 @@ int getPageItemsForBookmarkList(const Rect& rect) {
 void EpubReaderBookmarksActivity::onEnter() {
   Activity::onEnter();
 
-  if (!epub) {
+  if (standalone) {
+    armStaleReleaseGuard();
+    // Heap: the book's metadata handle, as the reader holds it, for as long as this list is open.
+    // It names the chapters and turns a bookmark into a page.
+    epub = std::make_shared<Epub>(epubPath, "/.crosspoint");
+    if (!epub->load(/*buildIfMissing=*/true, /*skipLoadingCss=*/true)) {
+      LOG_ERR("EPB", "Failed to load %s", epubPath.c_str());
+      epub.reset();  // the rows then show no chapter, and the reader reports what is wrong
+    }
+  } else if (!epub) {
     return;
   }
 
+  loadBookmarks();
+  requestUpdate();
+}
+
+void EpubReaderBookmarksActivity::loadBookmarks() {
   const std::string path = BookmarkUtil::getBookmarkPath(epubPath);
   if (Storage.exists(path.c_str())) {
     String json = Storage.readFile(path.c_str());
@@ -53,6 +69,8 @@ void EpubReaderBookmarksActivity::onEnter() {
       shrinkToFit(bookmarks);
     } else {
       JsonSettingsIO::loadBookmarks(bookmarks, json.c_str());
+      if (!epub) return;
+      // Standalone passes no page counts, so this finds the chapter without reading its text.
       for (auto& bookmark : bookmarks) {
         const CrossPointPosition pos = ProgressMapper::toCrossPoint(epub, {bookmark.xpath, bookmark.percentage},
                                                                     currentSpineIndex, currentSpinePageCount);
@@ -65,8 +83,6 @@ void EpubReaderBookmarksActivity::onEnter() {
     bookmarks.clear();
     shrinkToFit(bookmarks);
   }
-
-  requestUpdate();
 }
 
 void EpubReaderBookmarksActivity::onExit() { Activity::onExit(); }
@@ -349,10 +365,31 @@ void EpubReaderBookmarksActivity::openSelectedBookmark() {
   }
 
   const auto bookmark = bookmarks.at(selectorIndex);
+  if (standalone) {
+    openBookAt(bookmark);
+    return;
+  }
   const CrossPointPosition pos = ProgressMapper::toCrossPoint(epub, {bookmark.xpath, bookmark.percentage},
                                                               currentSpineIndex, currentSpinePageCount);
   setResult(SyncResult{pos.spineIndex, pos.pageNumber, -1.0f});
   finish();
+}
+
+// Replaces this screen with the reader, on the bookmarked page.
+void EpubReaderBookmarksActivity::openBookAt(const BookmarkEntry& bookmark) {
+  if (epub) {
+    const int spine = bookmark.computedSpineIndex;
+    // Any page count makes the mapper look the position up in the chapter's text. The real one,
+    // when the chapter has been laid out, also gives a page to fall back on.
+    const int pageCount =
+        std::max<int>(1, Section::readCachedPageCount(Section::cacheFilePath(epub->getCachePath(), spine)));
+    const CrossPointPosition pos =
+        ProgressMapper::toCrossPoint(epub, {bookmark.xpath, bookmark.percentage}, spine, pageCount);
+    APP_STATE.pendingOpen = {epubPath, static_cast<uint16_t>(std::max(0, pos.spineIndex)),
+                             static_cast<uint16_t>(std::max(0, pos.pageNumber)), static_cast<uint16_t>(pageCount),
+                             pos.hasVisibleTextOffset ? pos.visibleTextOffset : UINT32_MAX};
+  }
+  activityManager.goToReader(epubPath);
 }
 
 void EpubReaderBookmarksActivity::render(RenderLock&&) {
@@ -372,9 +409,14 @@ void EpubReaderBookmarksActivity::render(RenderLock&&) {
   const int contentY = isPortraitInverted ? 50 : 0;
   const int hintGutterBottom = getGutterBottom(renderer);
 
+  // Standalone has no book on screen, so the header names it.
+  constexpr int TITLE_SIDE_MARGIN = 20;
+  const std::string title =
+      renderer.truncatedText(UI_12_FONT_ID, standalone && !bookTitle.empty() ? bookTitle.c_str() : tr(STR_BOOKMARKS),
+                             contentWidth - TITLE_SIDE_MARGIN * 2, EpdFontFamily::BOLD);
   const int titleX =
-      contentX + (contentWidth - renderer.getTextWidth(UI_12_FONT_ID, tr(STR_BOOKMARKS), EpdFontFamily::BOLD)) / 2;
-  renderer.drawText(UI_12_FONT_ID, titleX, 15 + contentY, tr(STR_BOOKMARKS), true, EpdFontFamily::BOLD);
+      contentX + (contentWidth - renderer.getTextWidth(UI_12_FONT_ID, title.c_str(), EpdFontFamily::BOLD)) / 2;
+  renderer.drawText(UI_12_FONT_ID, titleX, 15 + contentY, title.c_str(), true, EpdFontFamily::BOLD);
 
   const auto getBookmarkTitle = [this](int index) {
     const auto& bookmark = bookmarks.at(index);
@@ -383,10 +425,13 @@ void EpubReaderBookmarksActivity::render(RenderLock&&) {
 
   const auto getBookmarkSubtitle = [this](int index) {
     auto bookmark = bookmarks.at(confirmingDelete >= DELETE_MODE_DISPLAY ? selectorIndex : index);
+    const std::string percent =
+        std::to_string((int)(std::clamp(bookmark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "%";
+    if (!epub) return percent;
     auto tocIndex = epub->getTocIndexForSpineIndex(bookmark.computedSpineIndex);
     auto tocTitle = (tocIndex >= 0) ? (epub->getTocItem(tocIndex)).title : tr(STR_UNNAMED);
-    return std::to_string((int)(std::clamp(bookmark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "% - " +
-           std::to_string(bookmark.computedChapterProgress + 1) + "/" +
+    if (standalone) return percent + " - " + tocTitle;  // no layout here to count pages in
+    return percent + " - " + std::to_string(bookmark.computedChapterProgress + 1) + "/" +
            std::to_string(bookmark.computedChapterPageCount) + " - " + tocTitle;
   };
 

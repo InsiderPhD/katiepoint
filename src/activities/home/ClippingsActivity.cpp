@@ -2,7 +2,9 @@
 
 #include <BluetoothHIDManager.h>
 #include <DevicePolicy.h>
+#include <Epub.h>
 #include <GfxRenderer.h>
+#include <HardcoverTokenStore.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -14,7 +16,9 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "activities/RenderLock.h"
+#include "activities/home/HardcoverTbrActivity.h"
 #include "activities/reader/DictionaryDefinitionActivity.h"
+#include "activities/reader/EpubReaderBookmarksActivity.h"
 #include "activities/reader/EpubReaderClippingListActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -26,6 +30,8 @@ namespace {
 constexpr unsigned long VOCAB_DELETE_HOLD_MS = 1000;
 // How long a "Not found" / "No dictionary set" popup stays over the list.
 constexpr unsigned long MESSAGE_DURATION_MS = 1500;
+// Width of one arrow column (up, then down) at the right of a To Be Read row.
+constexpr int ARROW_COLUMN_W = 52;
 }  // namespace
 
 ClippingsActivity::ClippingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -48,10 +54,14 @@ void ClippingsActivity::onEnter() {
 void ClippingsActivity::onExit() {
   books.clear();
   books.shrink_to_fit();
+  std::vector<BookmarkedBooks::Book>().swap(bookmarked);
+  bookmarkedLoaded = false;
   // Release the list buffer and the dictionary session (its open files and
   // chunk table) before Home is rebuilt.
   std::string().swap(vocab.text);
   std::vector<uint32_t>().swap(vocab.starts);
+  saveTbrOrder();
+  std::vector<TbrStore::Entry>().swap(tbr);
   vocabLoaded = false;
   lookup.reset();
   Activity::onExit();
@@ -61,8 +71,12 @@ int ClippingsActivity::itemCount() const {
   switch (openSection) {
     case SECTION_BOOKS:
       return static_cast<int>(books.size());
+    case SECTION_BOOKMARKS:
+      return static_cast<int>(bookmarked.size());
     case SECTION_VOCAB:
       return static_cast<int>(vocab.size());
+    case SECTION_TBR:
+      return static_cast<int>(tbr.size());
     default:
       return SECTION_COUNT;  // the root lists the sections
   }
@@ -86,17 +100,41 @@ void ClippingsActivity::loadVocab() {
   vocabLoaded = true;
 }
 
+void ClippingsActivity::showBusy(const StrId which) {
+  busyMessage = which;
+  busy = true;
+  requestUpdateAndWait();
+  busy = false;
+}
+
+void ClippingsActivity::loadBookmarked() {
+  std::vector<BookmarkedBooks::Book> found;
+  BookmarkedBooks::load(
+      found, [](void* self) { static_cast<ClippingsActivity*>(self)->showBusy(StrId::STR_LOADING); }, this);
+  RenderLock lock(*this);  // render() reads the rows
+  bookmarked = std::move(found);
+  bookmarkedLoaded = true;
+}
+
 void ClippingsActivity::openSectionAt(const int section) {
   if (section < 0 || section >= SECTION_COUNT) return;
+  // Before the section shows: its "Loading..." goes over the section list, not an empty one.
+  if (section == SECTION_BOOKMARKS && !bookmarkedLoaded) loadBookmarked();
   openSection = section;
   selectedIndex = 0;
   deleteHoldTriggered = false;
   // Loaded lazily: a reader who never opens the section never pays for the buffer.
   if (openSection == SECTION_VOCAB && !vocabLoaded) loadVocab();
+  if (openSection == SECTION_TBR) {
+    TbrStore::load(tbr);
+    canSync = HC_TOKEN_STORE.hasToken();
+    moving = false;
+  }
   requestUpdate();
 }
 
 void ClippingsActivity::closeSection() {
+  saveTbrOrder();
   rootSelectedIndex = openSection;
   openSection = ROOT;
   selectedIndex = 0;
@@ -107,6 +145,10 @@ void ClippingsActivity::closeSection() {
 void ClippingsActivity::activateSelected() {
   if (openSection == SECTION_BOOKS) {
     openSelectedBook();
+  } else if (openSection == SECTION_BOOKMARKS) {
+    openSelectedBookmarked();
+  } else if (openSection == SECTION_TBR) {
+    openSelectedTbr();
   } else {
     openSelectedWord();
   }
@@ -125,6 +167,132 @@ void ClippingsActivity::openSelectedBook() {
                            waitForBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
                            requestUpdate();
                          });
+}
+
+void ClippingsActivity::openSelectedBookmarked() {
+  if (selectedIndex < 0 || selectedIndex >= static_cast<int>(bookmarked.size())) return;
+  const BookmarkedBooks::Book& book = bookmarked[static_cast<size_t>(selectedIndex)];
+  // Opening a book whose cache was cleared indexes it again, which takes seconds.
+  if (!Epub::hasCache(book.path, "/.crosspoint", /*skipLoadingCss=*/true)) showBusy(StrId::STR_LOADING);
+  // Open on a bookmark launches the reader (replacing this screen); the handler only runs on Back.
+  const size_t row = static_cast<size_t>(selectedIndex);
+  startActivityForResult(std::make_unique<EpubReaderBookmarksActivity>(renderer, mappedInput, book.path, book.title),
+                         [this, row](const ActivityResult&) {
+                           // Bookmarks may have been deleted there.
+                           const uint16_t left = BookmarkedBooks::countFor(bookmarked[row].path);
+                           {
+                             RenderLock lock(*this);  // render() reads the rows
+                             bookmarked[row].count = left;
+                             if (left == 0) bookmarked.erase(bookmarked.begin() + static_cast<std::ptrdiff_t>(row));
+                             selectedIndex =
+                                 std::max(0, std::min(selectedIndex, static_cast<int>(bookmarked.size()) - 1));
+                           }
+                           waitForBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
+                           requestUpdate();
+                         });
+}
+
+void ClippingsActivity::openSelectedTbr() {
+  if (selectedIndex < 0 || selectedIndex >= static_cast<int>(tbr.size())) return;
+  onSelectBook(tbr[static_cast<size_t>(selectedIndex)].path);  // replaces this screen; onExit() saves the order
+}
+
+void ClippingsActivity::removeSelectedTbr() {
+  if (selectedIndex < 0 || selectedIndex >= static_cast<int>(tbr.size())) return;
+  {
+    RenderLock lock(*this);  // render() reads the rows
+    tbr.erase(tbr.begin() + selectedIndex);
+    selectedIndex = std::max(0, std::min(selectedIndex, static_cast<int>(tbr.size()) - 1));
+  }
+  tbrMoved = true;
+  saveTbrOrder();
+  requestUpdate();
+}
+
+void ClippingsActivity::moveSelectedTbr(const int delta) {
+  const int to = selectedIndex + delta;
+  if (to < 0 || to >= static_cast<int>(tbr.size())) return;
+  {
+    RenderLock lock(*this);  // render() reads the rows
+    std::swap(tbr[static_cast<size_t>(selectedIndex)], tbr[static_cast<size_t>(to)]);
+    selectedIndex = to;
+  }
+  tbrMoved = true;
+  requestUpdate();
+}
+
+void ClippingsActivity::saveTbrOrder() {
+  if (!tbrMoved) return;
+  tbrMoved = false;
+  if (!TbrStore::save(tbr)) LOG_ERR("CLIP", "Reading list not saved");
+}
+
+void ClippingsActivity::syncTbr() {
+  saveTbrOrder();
+  // The sync needs the heap for TLS: the vocabulary is read again when its section opens.
+  std::string().swap(vocab.text);
+  std::vector<uint32_t>().swap(vocab.starts);
+  vocabLoaded = false;
+  lookup.reset();
+  startActivityForResult(std::make_unique<HardcoverTbrActivity>(renderer, mappedInput), [this](const ActivityResult&) {
+    {
+      RenderLock lock(*this);
+      TbrStore::load(tbr);
+      selectedIndex = std::max(0, std::min(selectedIndex, static_cast<int>(tbr.size()) - 1));
+    }
+    waitForBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
+    requestUpdate();
+  });
+}
+
+// The front Left/Right pair of the To Be Read section, and on key boards the side pair, which
+// alone moves the cursor there. True when nothing else may act on this pass.
+bool ClippingsActivity::loopTbrKeys(const int count) {
+  using Button = MappedInputManager::Button;
+#if FREEINK_CAP_TOUCH
+  (void)count;
+  if (!canSync || !mappedInput.wasReleased(Button::Right)) return false;
+  syncTbr();
+  return true;
+#else
+  if (canSync && !moving) {
+    if (mappedInput.wasReleased(Button::Left)) {
+      syncTbr();
+      return true;
+    }
+    if (count > 1 && mappedInput.wasReleased(Button::Right)) {
+      moving = true;
+      requestUpdate();
+      return true;
+    }
+  } else {
+    buttonNavigator.onPressAndContinuous({Button::Left}, [this] { moveSelectedTbr(-1); });
+    buttonNavigator.onPressAndContinuous({Button::Right}, [this] { moveSelectedTbr(1); });
+  }
+  if (moving) {
+    buttonNavigator.onPressAndContinuous({Button::Up}, [this] { moveSelectedTbr(-1); });
+    buttonNavigator.onPressAndContinuous({Button::Down}, [this] { moveSelectedTbr(1); });
+    return true;
+  }
+  if (count == 0) return true;
+  buttonNavigator.onRelease({Button::Down}, [this, count] {
+    selectedIndex = ButtonNavigator::nextIndex(selectedIndex, count);
+    requestUpdate();
+  });
+  buttonNavigator.onRelease({Button::Up}, [this, count] {
+    selectedIndex = ButtonNavigator::previousIndex(selectedIndex, count);
+    requestUpdate();
+  });
+  return true;
+#endif
+}
+
+void ClippingsActivity::deleteSelected() {
+  if (openSection == SECTION_TBR) {
+    removeSelectedTbr();
+  } else {
+    deleteSelectedWord();
+  }
 }
 
 void ClippingsActivity::showMessage(const StrId which) {
@@ -218,6 +386,13 @@ void ClippingsActivity::loop() {
     waitForBackRelease = false;
   }
 
+  if (moving && (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+                 mappedInput.wasReleased(MappedInputManager::Button::Confirm))) {
+    moving = false;
+    requestUpdate();
+    return;
+  }
+
   // A section returns to the section list; the list goes Home.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     if (openSection == ROOT) {
@@ -236,13 +411,23 @@ void ClippingsActivity::loop() {
 #if FREEINK_CAP_TOUCH
   if (CrossPointSettings::FULL_TOUCH_UI) {
     int lx, ly;
-    // Long tap on a word row: the hold-Confirm delete.
-    if (openSection == SECTION_VOCAB && !vocab.starts.empty() && mappedInput.wasTouchLongPressPoint(lx, ly)) {
+    // Long tap on a row: the hold-Confirm delete.
+    if (holdDeletes() && itemCount() > 0 && mappedInput.wasTouchLongPressPoint(lx, ly)) {
       const int row = GUI.hitTestList(listRect(), itemCount(), selectedIndex, /*hasSubtitle=*/true, lx, ly);
       if (row >= 0) {
         selectedIndex = row;
         mappedInput.suppressTouchContact();
-        deleteSelectedWord();
+        deleteSelected();
+        return;
+      }
+    }
+    if (openSection == SECTION_TBR && TouchListNav::touchContact(mappedInput, lx, ly) == TouchListNav::Contact::Tap) {
+      const Rect rows = rowsRect();
+      const int row = GUI.hitTestList(listRect(), itemCount(), selectedIndex, /*hasSubtitle=*/true, lx, ly);
+      if (row >= 0 && lx >= rows.x + rows.width) {
+        selectedIndex = row;
+        moveSelectedTbr(lx < rows.x + rows.width + ARROW_COLUMN_W ? -1 : 1);
+        requestUpdate();  // the first and last rows have no such move, but the cursor may have
         return;
       }
     }
@@ -250,10 +435,13 @@ void ClippingsActivity::loop() {
 #endif
 
   const int count = itemCount();
-  if (count == 0) return;
+  if (count == 0) {
+    if (openSection == SECTION_TBR) loopTbrKeys(count);  // Sync works on an empty list too
+    return;
+  }
 
   int tappedIndex;
-  switch (TouchListNav::tapRow(mappedInput, listRect(), count, selectedIndex, /*hasSubtitle=*/true, tappedIndex)) {
+  switch (TouchListNav::tapRow(mappedInput, rowsRect(), count, selectedIndex, /*hasSubtitle=*/true, tappedIndex)) {
     case TouchListNav::TapResult::SelectionMoved:
       selectedIndex = tappedIndex;
       requestUpdate();
@@ -266,12 +454,12 @@ void ClippingsActivity::loop() {
       break;
   }
 
-  // Vocabulary: hold Confirm to delete the selected word, as in the per-book
+  // Hold Confirm to delete the selected word or book, as in the per-book
   // clipping list. Fires while held; the latch eats the release.
-  if (openSection == SECTION_VOCAB && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+  if (holdDeletes() && !moving && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
       mappedInput.getHeldTime() >= VOCAB_DELETE_HOLD_MS && !deleteHoldTriggered) {
     deleteHoldTriggered = true;
-    deleteSelectedWord();
+    deleteSelected();
     return;
   }
 
@@ -285,6 +473,7 @@ void ClippingsActivity::loop() {
   }
 
   const int pageItems = GUI.listGeometry(listRect(), selectedIndex, /*hasSubtitle=*/true).pageItems;
+  if (openSection == SECTION_TBR && loopTbrKeys(count)) return;
   buttonNavigator.onNextRelease([this, count] {
     selectedIndex = ButtonNavigator::nextIndex(selectedIndex, count);
     requestUpdate();
@@ -309,9 +498,13 @@ void ClippingsActivity::loop() {
 
 namespace {
 // Root row labels, indexed by Section.
-constexpr StrId SECTION_NAMES[] = {StrId::STR_CLIPPINGS_BOOKS_TAB, StrId::STR_VOCABULARY};
-constexpr StrId SECTION_DESCRIPTIONS[] = {StrId::STR_CLIPPINGS_BOOKS_DESC, StrId::STR_VOCABULARY_DESC};
-constexpr UIIcon SECTION_ICONS[] = {UIIcon::Clippings, UIIcon::BookA};
+constexpr StrId SECTION_NAMES[] = {StrId::STR_SAVED_HIGHLIGHTS, StrId::STR_BOOKMARKS, StrId::STR_VOCABULARY,
+                                   StrId::STR_TBR};
+constexpr StrId SECTION_DESCRIPTIONS[] = {StrId::STR_CLIPPINGS_BOOKS_DESC, StrId::STR_BOOKMARKS_DESC,
+                                          StrId::STR_VOCABULARY_DESC, StrId::STR_TBR_DESC};
+constexpr StrId EMPTY_MESSAGES[] = {StrId::STR_NO_SAVED_HIGHLIGHTS, StrId::STR_NO_SAVED_BOOKMARKS,
+                                    StrId::STR_NO_VOCABULARY, StrId::STR_NO_TBR};
+constexpr UIIcon SECTION_ICONS[] = {UIIcon::Clippings, UIIcon::Bookmark, UIIcon::BookA, UIIcon::Library};
 }  // namespace
 
 // The section list: the same controls as the Settings root.
@@ -352,6 +545,43 @@ Rect ClippingsActivity::listRect() const {
   return Rect{0, contentTop, renderer.getScreenWidth(), contentHeight};
 }
 
+Rect ClippingsActivity::rowsRect() const {
+  Rect rect = listRect();
+#if FREEINK_CAP_TOUCH
+  if (openSection == SECTION_TBR) rect.width -= 2 * ARROW_COLUMN_W;
+#endif
+  return rect;
+}
+
+// An up and a down arrow beside every visible row that can go that way.
+void ClippingsActivity::drawTbrArrows() const {
+  constexpr int HALF_W = 11;
+  constexpr int HALF_H = 6;
+  constexpr int STROKE = 3;
+  const Rect rows = rowsRect();
+  const auto geometry = GUI.listGeometry(listRect(), selectedIndex, /*hasSubtitle=*/true);
+  const int count = static_cast<int>(tbr.size());
+  const int end = std::min(count, geometry.pageStart + geometry.pageItems);
+  const auto arrow = [this](const int cx, const int cy, const int tip) {
+    renderer.drawLine(cx - HALF_W, cy - tip, cx, cy + tip, STROKE, true);
+    renderer.drawLine(cx, cy + tip, cx + HALF_W, cy - tip, STROKE, true);
+  };
+  for (int i = geometry.pageStart; i < end; i++) {
+    const int cy = rows.y + (i - geometry.pageStart) * geometry.rowHeight + geometry.rowHeight / 2;
+    const int upX = rows.x + rows.width + ARROW_COLUMN_W / 2;
+    if (i > 0) arrow(upX, cy, -HALF_H);
+    if (i < count - 1) arrow(upX + ARROW_COLUMN_W, cy, HALF_H);
+  }
+}
+
+// Sync and Move are actions, not directions: they stay put when the reader is turned. A touch
+// board has the arrows on its rows, so only Sync, in the last slot.
+void ClippingsActivity::drawTbrHints(const char* confirm, const char* sync, const char* move) const {
+  const bool touch = CrossPointSettings::FULL_TOUCH_UI;
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirm, touch ? "" : sync, touch ? sync : move, false);
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/true);
+}
+
 void ClippingsActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
@@ -361,7 +591,7 @@ void ClippingsActivity::render(RenderLock&&) {
 
   const int count = itemCount();
   if (openSection == ROOT) {
-    GUI.drawHeader(renderer, headerRect, tr(STR_CLIPPINGS));
+    GUI.drawHeader(renderer, headerRect, tr(STR_SAVED_CONTENT));
     GUI.drawList(
         renderer, listRect(), SECTION_COUNT, rootSelectedIndex,
         [](const int index) { return std::string(I18N.get(SECTION_NAMES[index])); },
@@ -372,10 +602,12 @@ void ClippingsActivity::render(RenderLock&&) {
   } else if (count == 0) {
     GUI.drawHeader(renderer, headerRect, I18N.get(SECTION_NAMES[openSection]));
     const Rect r = listRect();
-    renderer.drawCenteredText(UI_10_FONT_ID, r.y + 20,
-                              openSection == SECTION_BOOKS ? tr(STR_NO_CLIPPINGS) : tr(STR_NO_VOCABULARY));
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    renderer.drawCenteredText(UI_10_FONT_ID, r.y + 20, I18N.get(EMPTY_MESSAGES[openSection]));
+    const bool sync = openSection == SECTION_TBR && canSync;
+    if (sync) {
+      renderer.drawCenteredText(UI_10_FONT_ID, r.y + 30 + renderer.getLineHeight(UI_10_FONT_ID), tr(STR_NO_TBR_SYNC));
+    }
+    drawTbrHints("", sync ? tr(STR_READER_ACTION_SYNC) : "", "");
   } else {
     GUI.drawHeader(renderer, headerRect, I18N.get(SECTION_NAMES[openSection]));
     if (openSection == SECTION_BOOKS) {
@@ -383,6 +615,18 @@ void ClippingsActivity::render(RenderLock&&) {
           renderer, listRect(), count, selectedIndex, [this](const int index) { return books[index].bookTitle; },
           [this](const int index) { return books[index].bookAuthor; }, nullptr,
           [this](const int index) { return std::to_string(books[index].count); }, false);
+    } else if (openSection == SECTION_BOOKMARKS) {
+      GUI.drawList(
+          renderer, listRect(), count, selectedIndex, [this](const int index) { return bookmarked[index].title; },
+          [this](const int index) { return bookmarked[index].author; }, nullptr,
+          [this](const int index) { return std::to_string(bookmarked[index].count); }, false);
+    } else if (openSection == SECTION_TBR) {
+      GUI.drawList(
+          renderer, rowsRect(), count, selectedIndex, [this](const int index) { return tbr[index].title; },
+          [this](const int index) { return tbr[index].author; });
+#if FREEINK_CAP_TOUCH
+      drawTbrArrows();
+#endif
     } else {
       // Rows are copied out of the list buffer per visible row (a word and a
       // short title), never for the whole list.
@@ -391,8 +635,15 @@ void ClippingsActivity::render(RenderLock&&) {
           [this](const int index) { return vocab.wordAt(vocabIndexForRow(index)); },
           [this](const int index) { return vocab.bookAt(vocabIndexForRow(index)); }, nullptr, nullptr, false);
     }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    if (openSection != SECTION_TBR || (CrossPointSettings::FULL_TOUCH_UI && !canSync)) {
+      const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    } else if (canSync && !moving) {
+      drawTbrHints(tr(STR_OPEN), tr(STR_READER_ACTION_SYNC), count > 1 ? tr(STR_TBR_MOVE) : "");
+    } else {
+      const auto labels = mappedInput.mapLabels(tr(STR_BACK), moving ? tr(STR_DONE) : tr(STR_OPEN), "^", "v", false);
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    }
   }
 
   // drawPopup() inverts for dark mode and pushes the frame itself.
