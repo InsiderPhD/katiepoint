@@ -435,7 +435,7 @@ While you are reading a footnote the bottom of the screen shows **Return** and *
 - **Bookmarks** mark a page so you can jump back to it. Add one with the reader menu's **Add Bookmark** (or bind **Bookmark** to a button / long-press / short-Power). View and jump via **Bookmarks**.
 - **Clippings** save passages of text from a book. Use **Save Clipping** while reading, then **View Clippings** to review them. Clippings are text-only.
 
-**Saved** on the Home screen holds your **Highlights** (the clippings of every book), your **Vocabulary** and your **To Be Read** list.
+**Saved** on the Home screen holds your **Highlights** (the clippings of every book), the **Bookmarks** of every book, your **Vocabulary** and your **To Be Read** list. Opening a highlight or a bookmark from there opens the book on that page, and **Return** takes you back to the page you were reading.
 
 ### To Be Read list
 
