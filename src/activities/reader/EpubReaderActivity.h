@@ -594,5 +594,6 @@ class EpubReaderActivity final : public Activity {
   bool consumesTouchInput() const override { return true; }
   // Runs Reader Controls' swipe and edge-swipe bindings (X4 Pro / Picco).
   bool dispatchesReaderSwipes() const override { return true; }
+  bool openLightPanel(uint8_t edge) override;
   ScreenshotInfo getScreenshotInfo() const override;
 };

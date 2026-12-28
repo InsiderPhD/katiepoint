@@ -948,6 +948,25 @@ bool ClippingStore::pickRecentForFilePath(const std::string& filePath, const std
   return true;
 }
 
+bool ClippingStore::visitForFilePath(const std::string& filePath, const std::string& bookType,
+                                     bool (*visit)(const Clipping& clip, void* ctx), void* ctx) {
+  std::string storePath = storeFilePathForBook(filePath, bookType);
+  if (!Storage.exists(storePath.c_str())) {
+    storePath = legacyStoreFilePathForBook(filePath, bookType);
+    if (!Storage.exists(storePath.c_str())) return true;
+  }
+  FsFile f;
+  StoreHeader h;
+  if (!openStore(storePath, f, h)) return false;
+  const uint16_t count = visibleCount(h);
+  for (uint16_t i = 0; i < count; ++i) {
+    Clipping clip;
+    if (!readRecord(f, h.origin, h.version, clip, true)) return false;
+    if (!visit(clip, ctx)) break;
+  }
+  return true;
+}
+
 void ClippingStore::deleteForFilePath(const std::string& filePath, const std::string& bookType) {
   const std::string path = storeFilePathForBook(filePath, bookType);
   if (Storage.exists(path.c_str())) {

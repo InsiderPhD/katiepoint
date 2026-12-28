@@ -5,6 +5,8 @@
 #include <Serialization.h>
 #include <strings.h>
 
+#include <algorithm>
+
 #include "I18nStrings.h"
 
 using namespace i18n_strings;
@@ -25,9 +27,15 @@ const char* I18n::get(StrId id) const {
     return "???";
   }
 
-  // Use generated helper function - no hardcoded switch needed!
-  const char* const* strings = getStringArray(_language);
-  return strings[index];
+  // Languages store only the strings that differ from English, sorted by id.
+  const LanguageStrings& strings = LANGUAGE_STRINGS[static_cast<size_t>(_language)];
+  const Translation* end = strings.translations + strings.count;
+  const Translation* found = std::lower_bound(strings.translations, end, index,
+                                              [](const Translation& entry, size_t id) { return entry.id < id; });
+  if (found != end && found->id == index) {
+    return strings.text + found->offset;
+  }
+  return ENGLISH_TEXT + ENGLISH_OFFSETS[index];
 }
 
 void I18n::setLanguage(Language lang) {

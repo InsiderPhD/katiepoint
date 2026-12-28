@@ -411,7 +411,8 @@ bool FrontlightPanelActivity::tileOn(const int tile) const {
       return SETTINGS.textDarkness != 0;
     default:
       // Actions (Refresh, Rotate, Font & Layout, Auto, Rotate 180, Screenshot,
-      // Sync, Bookmark) and Refresh Frequency, which shows its value instead.
+      // Sync, Bookmark, Chapters, Go to %) and Refresh Frequency, which shows its
+      // value instead.
       return false;
   }
 }
@@ -426,6 +427,8 @@ bool FrontlightPanelActivity::tileEnabled(const int tile) const {
     case TILE_SCREENSHOT:
     case TILE_SYNC:
     case TILE_BOOKMARK:
+    case TILE_CHAPTERS:
+    case TILE_GO_TO_PERCENT:
       return readerActions;
     default:
       return true;
@@ -595,6 +598,15 @@ void FrontlightPanelActivity::runTile(const int tile) {
 
     case TILE_BOOKMARK:
       handBack(S::READER_ACTION_BOOKMARK);
+      return;
+
+    // Book navigation: the reader opens the same screens as its menu rows.
+    case TILE_CHAPTERS:
+      handBack(S::READER_ACTION_SELECT_CHAPTER);
+      return;
+
+    case TILE_GO_TO_PERCENT:
+      handBack(S::READER_ACTION_GO_TO_PERCENT);
       return;
 
     default:
@@ -839,6 +851,12 @@ void FrontlightPanelActivity::drawExtraIcon(const int tile, const int x, const i
       break;
     case TILE_BOOKMARK:
       drawQuickIcon(renderer, QuickBookmarkPlus32, TILE_ICON, x, y, ink);
+      break;
+    case TILE_CHAPTERS:
+      drawQuickIcon(renderer, QuickTableOfContents32, TILE_ICON, x, y, ink);
+      break;
+    case TILE_GO_TO_PERCENT:
+      drawQuickIcon(renderer, QuickPercent32, TILE_ICON, x, y, ink);
       break;
     default:
       break;

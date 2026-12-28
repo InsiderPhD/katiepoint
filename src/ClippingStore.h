@@ -145,6 +145,12 @@ class ClippingStore {
   // no readable clip with text.
   static bool pickRecentForFilePath(const std::string& filePath, const std::string& bookType, uint8_t poolSize,
                                     uint32_t seed, Clipping& out, std::string& title, std::string& author);
+  // Hands each of the book's clips, text included, to `visit` until it returns
+  // false. Streams the file, one clip in memory at a time, so it is safe with or
+  // without the book open. False when the file exists but could not be read
+  // through; true (and no calls) when the book has none.
+  static bool visitForFilePath(const std::string& filePath, const std::string& bookType,
+                               bool (*visit)(const Clipping& clip, void* ctx), void* ctx);
   static void deleteForFilePath(const std::string& filePath, const std::string& bookType);
   // The book file was renamed or moved: re-key its clippings file and rewrite
   // the path in its header, keeping the stored title/author. Streams the

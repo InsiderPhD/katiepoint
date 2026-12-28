@@ -30,6 +30,15 @@ inline constexpr char FILE_NAME[] = "sleep-vars.json";
 inline constexpr char DAILY_FILE_NAME[] = "sleep-vars-daily.jsonl";
 inline constexpr size_t DAILY_LINE_MAX = 2048;
 
+// Optional number in FILE_NAME: every N-th day shows a word from the reader's
+// own vocabulary list (VocabStore) in place of the daily line, as the values
+// word, kind, definition (its first sense in the installed dictionary) and
+// example (the book it came from). With nothing saved, or no dictionary entry
+// for the word, that day shows a daily line as usual. Themes never see the key.
+inline constexpr char VOCABULARY_KEY[] = "vocabulary_every";
+// Longest definition taken from the dictionary: what a text element can hold.
+inline constexpr size_t DEFINITION_MAX = 180;
+
 // True when name (not NUL-terminated) has the shape plugin.<name>.<key>. Built
 // on every board, so a theme using plugin values never logs as unknown.
 bool isPluginVar(const char* name, size_t nameLen);

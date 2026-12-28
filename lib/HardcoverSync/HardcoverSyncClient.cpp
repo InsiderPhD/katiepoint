@@ -21,6 +21,7 @@
 #include <memory>
 
 #include "HardcoverBookStore.h"
+#include "HardcoverQuoteStore.h"
 #include "HardcoverTitleMatch.h"
 #include "HardcoverTokenStore.h"
 
@@ -57,6 +58,11 @@ constexpr int SHELF_MAX_PAGES = 50;
 // X4 Pro's wait before deep sleep; later days follow on the next push.
 constexpr size_t MAX_HISTORY_STEPS = 15;
 
+// Quotes per automatic push. Each needs a connection of its own (see runQuery),
+// a second or three on the C3 boards, and has to fit the same wait before sleep
+// as the replays above; the rest follow on the next push.
+constexpr size_t MAX_QUOTES_PER_PUSH = 5;
+
 // --- GraphQL documents ---
 // Shapes follow hardcoverapp.koplugin. Kept in flash; only the selected fields
 // are asked for so responses stay small enough to buffer whole.
@@ -91,6 +97,11 @@ constexpr char M_UPDATE_READ[] =
 
 // Star rating on the user_book (UserBookUpdateInput.rating: numeric, 0.5-5).
 constexpr char M_SET_RATING[] = "mutation($id:Int!,$r:numeric!){update_user_book(id:$id,object:{rating:$r}){error id}}";
+
+// Highlight as a reading-journal quote, the shape CrossPoint Sync posts. Insert
+// only: Hardcover never matches it against an earlier one.
+constexpr char M_INSERT_QUOTE[] =
+    "mutation($o:ReadingJournalCreateType!){insert_reading_journal(object:$o){reading_journal{id}}}";
 
 using Error = HardcoverSyncClient::Error;
 using hardcover::authorSurnameKey;
@@ -163,10 +174,22 @@ int32_t jsonId(JsonVariantConst value) {
   return value | 0;
 }
 
+// What became of a request that must not be repeated blindly.
+struct RequestFate {
+  int httpCode = 0;
+  bool mayHaveRun = false;  // Hardcover may have carried it out despite the error
+};
+
 // POST one GraphQL document and parse the reply into `response`. OK means the
 // transport, HTTP status and top-level `errors` were all clean; the caller still
 // checks the mutation's own `error` field.
-Error runQuery(const JsonDocument& request, JsonDocument& response) {
+//
+// `once` is for a write that must not run twice. SecureHttpClient sends a request
+// again by itself when a kept-alive connection gives no answer, though the first
+// copy may have been carried out; it never does so on a fresh connection, so
+// `once` drops the open one first.
+Error runQuery(const JsonDocument& request, JsonDocument& response, RequestFate* once = nullptr) {
+  if (once) g_client.reset();
   if (!g_client) {
     g_client = makeUniqueNoThrow<freeink::SecureHttpClient>();
     if (!g_client) {
@@ -229,6 +252,7 @@ Error runQuery(const JsonDocument& request, JsonDocument& response) {
   LOG_DBG("HCS", "graphql reply: code %d in %lu ms, %u body bytes", httpCode, elapsedMs,
           static_cast<unsigned>(resp.len));
 
+  if (once) once->httpCode = httpCode;
   if (httpCode < 0) {
     // Stage + partial bytes are what separate "the server never answered" from
     // "it answered and we mis-framed it" -- indistinguishable in the old log,
@@ -239,11 +263,14 @@ Error runQuery(const JsonDocument& request, JsonDocument& response) {
     LOG_ERR("HCS", "  stage=%s elapsed=%lums partial=%u bytes '%s' available=%d connected=%d reused=%d", diag.stage,
             diag.elapsedMs, static_cast<unsigned>(diag.partialBytes), diag.partial, diag.available,
             static_cast<int>(diag.connected), static_cast<int>(diag.reusedConnection));
+    // Only these two stages are certain to fall short of a complete request.
+    if (once) once->mayHaveRun = strcmp(diag.stage, "connect") != 0 && strcmp(diag.stage, "write") != 0;
     g_client.reset();
     return Error::NETWORK_ERROR;
   }
   if (overflow) {
     LOG_ERR("HCS", "Response exceeded %u bytes or buffer allocation failed", static_cast<unsigned>(MAX_RESPONSE_BYTES));
+    if (once) once->mayHaveRun = httpCode >= 200 && httpCode < 300;
     g_client.reset();
     return Error::JSON_ERROR;
   }
@@ -251,6 +278,8 @@ Error runQuery(const JsonDocument& request, JsonDocument& response) {
   if (httpCode == 429) return Error::RATE_LIMITED;
   if (httpCode != 200) {
     LOG_ERR("HCS", "HTTP %d: %.120s", httpCode, resp.data ? resp.data : "");
+    // A gateway that gave up waiting says nothing about the server behind it.
+    if (once) once->mayHaveRun = httpCode == 502 || httpCode == 504;
     return Error::SERVER_ERROR;
   }
 
@@ -259,6 +288,7 @@ Error runQuery(const JsonDocument& request, JsonDocument& response) {
   if (!resp.data ||
       JsonText::parse(response, static_cast<const char*>(resp.data), resp.len) != DeserializationError::Ok) {
     LOG_ERR("HCS", "Response JSON parse failed");
+    if (once) once->mayHaveRun = true;
     return Error::JSON_ERROR;
   }
 
@@ -640,6 +670,123 @@ Error pushPendingRating(HardcoverBookLink& link) {
   return Error::OK;
 }
 
+bool quotesOn() {
+  return HC_TOKEN_STORE.getQuoteMode() != HardcoverQuoteMode::Off && !HC_TOKEN_STORE.areQuotesForbidden();
+}
+
+// Hardcover's privacy_setting_id values. Off only gets here from Send Highlights,
+// and says nothing about who may read them, so it means the narrowest.
+int quotePrivacyId() {
+  switch (HC_TOKEN_STORE.getQuoteMode()) {
+    case HardcoverQuoteMode::Everyone:
+      return 1;
+    case HardcoverQuoteMode::Followers:
+      return 2;
+    case HardcoverQuoteMode::OnlyMe:
+    case HardcoverQuoteMode::Off:
+      break;
+  }
+  return 3;
+}
+
+enum class QuoteOutcome : uint8_t {
+  Sent,       // or possibly sent: never tried again
+  Refused,    // Hardcover turned this one down
+  Forbidden,  // the key is no good, or may not write quotes
+  NotSent,    // it never got there; `error` says why
+};
+
+QuoteOutcome postQuote(const int32_t bookId, const HardcoverQuote& quote, Error& error) {
+  JsonDocument request;
+  request["query"] = M_INSERT_QUOTE;
+  JsonObject object = request["variables"]["o"].to<JsonObject>();
+  object["book_id"] = bookId;
+  object["event"] = "quote";
+  object["entry"] = quote.text;
+  object["privacy_setting_id"] = quotePrivacyId();
+  object["tags"].to<JsonArray>();
+  if (quote.epoch != 0) {
+    const time_t when = static_cast<time_t>(quote.epoch);
+    struct tm utc = {};
+    char iso[24];
+    if (gmtime_r(&when, &utc) != nullptr && strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", &utc) != 0) {
+      object["action_at"] = iso;
+    }
+  }
+
+  JsonDocument response;
+  RequestFate fate;
+  error = runQuery(request, response, &fate);
+  const bool acknowledged = !response["data"]["insert_reading_journal"].isNull();
+  if (error == Error::OK || acknowledged || fate.mayHaveRun) {
+    // Hardcover is known to write a quote and still answer null, so an answer
+    // without an error counts as written.
+    if (!acknowledged) LOG_INF("HCS", "Quote not confirmed by Hardcover; not sending it again");
+    return QuoteOutcome::Sent;
+  }
+  if (error == Error::AUTH_FAILED) return QuoteOutcome::Forbidden;
+  if (error == Error::RATE_LIMITED || fate.httpCode == 408) return QuoteOutcome::NotSent;
+  // Read and rejected: a GraphQL error (HTTP 200), a 4xx, or a 500 from this very
+  // text. Counted, so one bad quote cannot hold up the others for ever.
+  return fate.httpCode >= 200 && fate.httpCode <= 500 ? QuoteOutcome::Refused : QuoteOutcome::NotSent;
+}
+
+// Posts up to `max` queued highlights of a linked book. OK also when Hardcover
+// turned some down (logged, and kept in the book's quote list); an error means
+// the connection or the token failed and the rest are still queued.
+Error sendQuotes(const HardcoverBookInfo& book, const int32_t bookId, const size_t max, HardcoverPushResult* out) {
+  if (!book.loadQuote || bookId == 0 || max == 0) return Error::OK;
+  uint32_t hashes[HardcoverSyncClient::MAX_QUOTES_MANUAL];  // 128 bytes
+  const size_t wanted = max < HardcoverSyncClient::MAX_QUOTES_MANUAL ? max : HardcoverSyncClient::MAX_QUOTES_MANUAL;
+  const size_t count = HardcoverQuoteStore::pending(book.epubPath, hashes, wanted);
+  unsigned sent = 0;
+  Error result = Error::OK;
+  bool stop = false;
+  for (size_t i = 0; i < count && !stop; i++) {
+    if (book.stopFlag != nullptr && *book.stopFlag) break;
+    const uint32_t hash = hashes[i];
+    HardcoverQuote quote;
+    switch (book.loadQuote(book.epubPath, hash, quote)) {
+      case HardcoverQuoteLoad::Found:
+        break;
+      case HardcoverQuoteLoad::Gone:
+        HardcoverQuoteStore::remove(book.epubPath, hash);
+        continue;
+      case HardcoverQuoteLoad::Unavailable:
+        LOG_ERR("HCS", "Highlight could not be read; left for the next push");
+        continue;
+    }
+    // On the card before it goes out: if power is cut mid-request the quote may
+    // be missing on Hardcover, but it cannot appear twice. A card that will not
+    // take the mark would post it again at every push, so then it does not go.
+    if (!HardcoverQuoteStore::markSent(book.epubPath, hash)) break;
+    Error error = Error::OK;
+    switch (postQuote(bookId, quote, error)) {
+      case QuoteOutcome::Sent:
+        sent++;
+        break;
+      case QuoteOutcome::Refused:
+        HardcoverQuoteStore::recordRefusal(book.epubPath, hash);
+        break;
+      case QuoteOutcome::Forbidden:
+        LOG_ERR("HCS", "Hardcover does not let this key write quotes; quotes are paused");
+        HardcoverQuoteStore::putBack(book.epubPath, hash);
+        HC_TOKEN_STORE.setQuotesForbidden(true);
+        result = Error::AUTH_FAILED;
+        stop = true;
+        break;
+      case QuoteOutcome::NotSent:
+        HardcoverQuoteStore::putBack(book.epubPath, hash);
+        result = error;
+        stop = true;
+        break;
+    }
+  }
+  if (out) out->quotesSent = static_cast<uint16_t>(sent);
+  if (count != 0) LOG_INF("HCS", "Posted %u of %u waiting highlight(s)", sent, static_cast<unsigned>(count));
+  return result;
+}
+
 struct ProgressStep {
   int32_t pages = 0;
   float percent = 0.0f;
@@ -834,7 +981,9 @@ bool HardcoverSyncClient::isUpToDate(const char* epubPath, const float percent, 
   // lapses; reporting it as pending would bring WiFi up only to hit the cache.
   // A queued rating counts as pending work, so the auto and sleep pushes pick
   // the book up even when its progress is already on Hardcover.
-  return recentlyMissed(link) || (linkIsUpToDate(link, percent, finished) && !link.ratingPending);
+  // So do highlights waiting to go up as quotes.
+  return recentlyMissed(link) || (linkIsUpToDate(link, percent, finished) && !link.ratingPending &&
+                                  !(quotesOn() && HardcoverQuoteStore::hasPending(epubPath)));
 }
 
 uint8_t HardcoverSyncClient::currentRating(const char* epubPath, bool* pending) {
@@ -891,13 +1040,19 @@ HardcoverSyncClient::Error HardcoverSyncClient::pushProgress(const HardcoverBook
       out->totalPages = link.pages;
       out->markedRead = link.finished;
     }
-    if (!link.ratingPending) return OK;
     // Progress is current but a rating waits (chosen offline, or after the
-    // finishing push): one request, then done.
-    ConnectionScope ratingScope;
-    const Error ratingErr = pushPendingRating(link);
-    if (ratingErr == OK) HardcoverBookStore::save(book.epubPath, link);
-    return ratingErr;
+    // finishing push), or highlights do: send those, then done.
+    ConnectionScope extrasScope;
+    if (link.ratingPending) {
+      const Error ratingErr = pushPendingRating(link);
+      if (ratingErr != OK) return ratingErr;
+      HardcoverBookStore::save(book.epubPath, link);
+    }
+    if (!quotesOn()) return OK;
+    const Error quoteErr = sendQuotes(book, link.bookId, MAX_QUOTES_PER_PUSH, out);
+    // A key that may not write quotes can still be fine for progress: do not
+    // report it as a bad token, which would stop a push of several books.
+    return quoteErr == AUTH_FAILED ? OK : quoteErr;
   }
 
   ConnectionScope scope;
@@ -984,7 +1139,27 @@ HardcoverSyncClient::Error HardcoverSyncClient::pushProgress(const HardcoverBook
   // Save even on failure: ids learned before the failing step spare the retry
   // those requests.
   HardcoverBookStore::save(book.epubPath, link);
+  // Last, once the progress is safely recorded. A failure leaves the quotes
+  // queued and does not turn a push that worked into a failed one. Dated replays
+  // and quotes share one allowance, so a long catch-up is not made longer.
+  if (err == OK && quotesOn()) {
+    const size_t left = MAX_HISTORY_STEPS - (stepCount - 1);
+    sendQuotes(book, link.bookId, left < MAX_QUOTES_PER_PUSH ? left : MAX_QUOTES_PER_PUSH, out);
+  }
   return err;
+}
+
+HardcoverSyncClient::Error HardcoverSyncClient::pushQuotes(const HardcoverBookInfo& book, HardcoverPushResult* out) {
+  if (!HC_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  if (!book.epubPath) return NOT_FOUND;
+  HardcoverBookLink link;
+  HardcoverBookStore::load(book.epubPath, link);
+  ConnectionScope scope;
+  const Error err = ensureLinked(book, link);
+  HardcoverBookStore::save(book.epubPath, link);  // the match, or the miss
+  if (err != OK) return err;
+  HC_TOKEN_STORE.setQuotesForbidden(false);  // asked for by hand: worth another try
+  return sendQuotes(book, link.bookId, MAX_QUOTES_MANUAL, out);
 }
 
 const char* HardcoverSyncClient::errorString(const Error error) {
@@ -1053,6 +1228,10 @@ HardcoverSyncClient::Error HardcoverSyncClient::searchCandidates(const char* tit
 
 bool HardcoverSyncClient::linkTo(const char* epubPath, const HardcoverCandidate& pick) {
   if (pick.bookId == 0) return false;
+  HardcoverBookLink previous;
+  if (HardcoverBookStore::load(epubPath, previous) && previous.bookId != pick.bookId) {
+    HardcoverQuoteStore::forgetSent(epubPath);  // those are on the old book
+  }
   HardcoverBookLink link;  // everything on the account's side belonged to the old book
   link.bookId = pick.bookId;
   link.editionId = pick.editionId;

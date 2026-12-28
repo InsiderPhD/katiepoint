@@ -84,6 +84,16 @@ bool DictionaryLookup::lookupInOtherDictionaries(const char* word, Outcome& out)
   return false;
 }
 
+DictionaryLookup::Outcome DictionaryLookup::runIndexed(const char* word) {
+  Outcome out;
+  if (!prepare() || needsIndex) return out;
+  Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
+  if (!lookupWithLeadingWords(dict, word, out, result) && result == Dictionary::LookupResult::NotFound) {
+    lookupInOtherDictionaries(word, out);
+  }
+  return out;
+}
+
 DictionaryLookup::Outcome DictionaryLookup::run(GfxRenderer& renderer, const char* word) {
   Outcome out;
 

@@ -51,6 +51,24 @@ The screen after a book's last page has a **Rate this book on Hardcover** row: 5
 - It only adds. Taking a book off the list on the device leaves it on Hardcover, so the next Sync puts it back unless you change its shelf there.
 - Books you have finished on this device are not added.
 
+## Highlights as quotes
+
+KatiePoint can post the passages you highlight to the book's journal on Hardcover, as quotes. It is off until you choose who can see them, under **Settings → Statistics → Hardcover Quotes** on the device (the row appears once a key is saved) or **Settings → Hardcover** in the web UI:
+
+- **OFF**
+- **Only me**
+- **People I follow**
+- **Everyone**
+
+From then on, each highlight you make goes up with the book's next push, up to five per push, dated when you made it. Highlights you made before turning it on stay on the device. To send those too, open the book's context menu → Hardcover → **Send Highlights** (needs Dev Mode, under Settings → System). It sends every highlight in the book that is not on Hardcover yet, up to 32 at a time, and works with the setting off as well; they are then visible only to you.
+
+- **Quotes only go one way, once.** Deleting a highlight on the device does not remove the quote, and changing who can see them affects new quotes only. Delete or change old ones on hardcover.app.
+- **Do not use it together with the same option in CrossPoint Sync** ("Post highlights as journal quotes"). Each would post its own copy.
+- **A quote may occasionally be missing.** Hardcover cannot tell a repeat from a new quote, so when a connection drops halfway KatiePoint does not try that one again rather than risk posting it twice.
+- **Long passages are shortened.** The device keeps the first 512 bytes of a highlight (about 500 letters in English); a longer one ends at a whole word with "…". The full text is in `My Clippings.txt` on the card.
+- **"Hardcover refused quotes from this key"** means the API key is not allowed to post them, or has expired. Create a new one with the four permissions above. Quotes wait in the meantime.
+- Highlights that came from another device or from BookFusion are not sent on their own, only by **Send Highlights**.
+
 ## Reading offline
 
 You do not need a connection while reading. The device keeps every day's reading in its own stats, and the next push replays each day Hardcover has not seen yet as a dated progress update, oldest first (up to 15 days per push, the rest on the push after). Hardcover then shows the pages for each day where they belong.

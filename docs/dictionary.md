@@ -91,6 +91,8 @@ In **Vocabulary** the newest word is first. **Confirm** looks it up again in the
 
 The list is a plain text file, `/.crosspoint/vocab.tsv` — one `word<TAB>book title` line per word, oldest first — so it can be copied off the card into a flashcard app.
 
+On boards with SD plugins, the **Word of the Day** plugin mixes these words into its own list on the sleep screen: every other day shows one you saved. `vocabulary_every` in the plugin's `sleep-vars.json` sets how often (see [sd-plugins.md](sd-plugins.md)).
+
 ## Where to find dictionaries
 
 > credit to https://github.com/koreader/koreader/wiki/Dictionary-support for the list.

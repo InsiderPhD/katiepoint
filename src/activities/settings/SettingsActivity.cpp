@@ -354,6 +354,9 @@ void SettingsActivity::onEnter() {
   statsSettings.push_back(SettingInfo::Action(StrId::STR_IMPORT_READING_STATS, SettingAction::ImportStats));
   statsSettings.push_back(SettingInfo::Action(StrId::STR_EXPORT_STORYGRAPH, SettingAction::ExportStoryGraph));
   statsSettings.push_back(SettingInfo::Action(StrId::STR_PUSH_TO_HARDCOVER, SettingAction::PushToHardcover));
+  if (HC_TOKEN_STORE.hasToken()) {
+    statsSettings.push_back(SettingsListDetail::hardcoverQuotesSetting(nullptr, StrId::STR_NONE_OPT));
+  }
 
   // --- Dev tools ---
   // These are all testing aids / risky operations, collected under a dedicated

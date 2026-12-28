@@ -3,11 +3,13 @@
 #include <DevicePolicy.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #if CROSSPOINT_SD_PLUGINS  // SD-card plugins: PSRAM boards only, see lib/DevicePolicy
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <JsonText.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -15,6 +17,11 @@
 #include <memory>
 #include <string>
 
+#include "DailyMix.h"
+#include "VocabStore.h"
+#include "util/DefinitionSummary.h"
+#include "util/DictionaryLookup.h"
+#include "util/HtmlToPlainText.h"
 #include "util/PluginHttp.h"
 #include "util/PluginLocations.h"
 #include "util/TimeUtils.h"
@@ -149,14 +156,76 @@ uint32_t walkLines(HalFile& file, const uint32_t target, char* line, const size_
   return count;
 }
 
-// Lays today's line of the plugin's DAILY_FILE_NAME over out (same key: the
-// daily value wins). Leaves out alone when there is no such file, the clock is
-// unknown, or the line is unusable.
-void mergeDaily(const std::string& dir, pluginhttp::Headers& out) {
+// Sets key in values, replacing the value it had.
+void setValue(pluginhttp::Headers& values, const char* key, std::string value) {
+  for (auto& existing : values) {
+    if (existing.first == key) {
+      existing.second = std::move(value);
+      return;
+    }
+  }
+  values.emplace_back(key, std::move(value));
+}
+
+// Reads VOCABULARY_KEY and drops it from values: it is an instruction to the
+// firmware, not text for a theme. 0 when absent or not a positive number.
+uint32_t takeVocabularyEvery(pluginhttp::Headers& values) {
+  for (auto it = values.begin(); it != values.end(); ++it) {
+    if (it->first != VOCABULARY_KEY) continue;
+    const long every = strtol(it->second.c_str(), nullptr, 10);
+    values.erase(it);
+    return every > 0 ? static_cast<uint32_t>(every) : 0;
+  }
+  return 0;
+}
+
+// Lays the day's saved word over out, with its meaning from the installed
+// dictionary. False, with out untouched, when no word is saved or no dictionary
+// explains the picked one.
+bool mergeVocabulary(const uint32_t day, pluginhttp::Headers& out) {
+  std::string word;
+  std::string book;
+  if (!VocabStore::pickForDay(day, word, book)) return false;
+  // Heap: a dictionary session carries its scan buffer and paths, past the
+  // 256-byte stack-local limit. Freed with the definition when this returns.
+  auto dictionary = makeUniqueNoThrow<DictionaryLookup>();
+  if (!dictionary) {
+    LOG_ERR("STH", "malloc failed: %u bytes dictionary session", static_cast<unsigned>(sizeof(DictionaryLookup)));
+    return false;
+  }
+  auto entry = dictionary->runIndexed(word.c_str());
+  if (!entry.found) {
+    LOG_INF("STH", "No dictionary entry for saved word '%s'", word.c_str());
+    return false;
+  }
+  // As the definition screen does: fields of one entry are split by NULs.
+  for (char& c : entry.definition) {
+    if (c == '\0') c = '\n';
+  }
+  if (entry.html) entry.definition = htmlToPlainText(entry.definition);
+  DefinitionSummary summary = summarizeDefinition(entry.definition, entry.headword, DEFINITION_MAX);
+  if (summary.definition.empty()) return false;
+
+  std::string source;
+  if (!book.empty()) {
+    char buf[160];  // the title is at most VocabStore::FIELD_MAX bytes
+    snprintf(buf, sizeof(buf), tr(STR_VOCAB_WORD_SOURCE_FORMAT), book.c_str());
+    source = buf;
+  }
+  // All four, empty ones too: they replace sleep-vars.json's own word.
+  setValue(out, "word", std::move(word));
+  setValue(out, "kind", std::move(summary.kind));
+  setValue(out, "definition", std::move(summary.definition));
+  setValue(out, "example", std::move(source));
+  return true;
+}
+
+// Lays the day's line of the plugin's DAILY_FILE_NAME over out (same key: the
+// daily value wins). Leaves out alone when there is no such file or the line is
+// unusable.
+void mergeDaily(const std::string& dir, const uint32_t day, const uint32_t vocabularyEvery, pluginhttp::Headers& out) {
   const std::string path = dir + "/" + DAILY_FILE_NAME;
   if (!Storage.exists(path.c_str())) return;
-  const uint32_t now = TimeUtils::getCurrentValidTimestamp();
-  if (now == 0) return;  // no date, no "today": the plain values stand
 
   FsFile file;
   if (!Storage.openFileForRead("STH", path, file)) return;
@@ -167,7 +236,7 @@ void mergeDaily(const std::string& dir, pluginhttp::Headers& out) {
     file.close();
     return;
   }
-  const uint32_t target = TimeUtils::getLocalDayOrdinal(now) % count;
+  const uint32_t target = DailyMix::listLine(day, vocabularyEvery, count);
   // Heap, not stack: a line may be up to 2KB, far past the 256-byte stack-local
   // limit. Freed when this returns (once per plugin per sleep screen).
   auto line = makeUniqueNoThrow<char[]>(DAILY_LINE_MAX);
@@ -190,16 +259,7 @@ void mergeDaily(const std::string& dir, pluginhttp::Headers& out) {
     return;
   }
   for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
-    std::string value = pluginhttp::variantToString(kv.value());
-    bool replaced = false;
-    for (auto& existing : out) {
-      if (existing.first == kv.key().c_str()) {
-        existing.second = std::move(value);
-        replaced = true;
-        break;
-      }
-    }
-    if (!replaced) out.emplace_back(kv.key().c_str(), std::move(value));
+    setValue(out, kv.key().c_str(), pluginhttp::variantToString(kv.value()));
   }
 }
 
@@ -209,7 +269,12 @@ void loadValues(const std::string& dir, pluginhttp::Headers& out) {
   const std::string path = dir + "/" + FILE_NAME;
   // Most plugins publish nothing; don't let readFileToString log each of them.
   if (Storage.exists(path.c_str())) pluginhttp::loadConfigFile(path, out);
-  mergeDaily(dir, out);
+  const uint32_t every = takeVocabularyEvery(out);
+  const uint32_t now = TimeUtils::getCurrentValidTimestamp();
+  if (now == 0) return;  // no date, no "today": the plain values stand
+  const uint32_t day = TimeUtils::getLocalDayOrdinal(now);
+  if (DailyMix::isVocabularyDay(day, every) && mergeVocabulary(day, out)) return;
+  mergeDaily(dir, day, every, out);
 }
 
 // The plugin's values from the frame cache, loading them on first use. Null

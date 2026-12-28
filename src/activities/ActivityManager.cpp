@@ -420,6 +420,10 @@ bool ActivityManager::dispatchesReaderSwipes() const {
 
 bool ActivityManager::handlesHomeTap() const { return currentActivity && currentActivity->handlesHomeTap(); }
 
+bool ActivityManager::openLightPanel(const uint8_t edge) {
+  return currentActivity && currentActivity->openLightPanel(edge);
+}
+
 bool ActivityManager::statusBarOpensLightPanel() const {
   if (!currentActivity || pendingAction != PendingAction::None) return false;
   const std::string& name = currentActivity->name;

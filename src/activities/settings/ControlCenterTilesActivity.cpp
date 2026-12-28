@@ -47,6 +47,10 @@ StrId tileLabel(const uint8_t tile) {
       return StrId::STR_CC_TILE_SCREENSHOT;
     case S::CC_TILE_SYNC:
       return StrId::STR_CC_TILE_SYNC;
+    case S::CC_TILE_CHAPTERS:
+      return StrId::STR_SELECT_CHAPTER;
+    case S::CC_TILE_GO_TO_PERCENT:
+      return StrId::STR_GO_TO_PERCENT;
     case S::CC_TILE_BOOKMARK:
     default:
       return StrId::STR_CC_TILE_BOOKMARK;

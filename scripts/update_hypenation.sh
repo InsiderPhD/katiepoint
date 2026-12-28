@@ -23,3 +23,6 @@ process es
 process ru
 process it
 process uk
+
+# Merge every trie above into the one table the firmware compiles.
+python3 scripts/share_hyphenation.py

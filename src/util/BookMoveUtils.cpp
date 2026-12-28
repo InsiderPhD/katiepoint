@@ -5,6 +5,7 @@
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <HardcoverBookStore.h>
+#include <HardcoverQuoteStore.h>
 #include <KOReaderSyncStateStore.h>
 #include <Logging.h>
 #include <Txt.h>
@@ -161,6 +162,7 @@ RenameResult renameFile(const std::string& oldPath, const std::string& newPath) 
     }
   }
   HardcoverBookStore::movePath(oldPath.c_str(), newPath.c_str());
+  HardcoverQuoteStore::movePath(oldPath.c_str(), newPath.c_str());
 
   if (!RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath)) {
     LOG_ERR("MOVE", "Failed to save recents after rename: %s", newPath.c_str());

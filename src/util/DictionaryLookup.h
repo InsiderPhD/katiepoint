@@ -63,6 +63,12 @@ class DictionaryLookup {
   // MUST fully repaint after this returns — never draw a popup straight over it.
   Outcome run(GfxRenderer& renderer, const char* word);
 
+  // run() for a caller with no screen to paint a busy popup on (the sleep
+  // screen's word of the day): never builds an index, so a dictionary that
+  // needs one is a miss. Takes no framebuffer lease, so a .dict.dz entry
+  // mallocs its 32KB inflate window: PSRAM boards only.
+  Outcome runIndexed(const char* word);
+
  private:
   // The word, then its leading words, in one dictionary. True on a hit; on a
   // miss `result` says whether it was a genuine NotFound or a failure.

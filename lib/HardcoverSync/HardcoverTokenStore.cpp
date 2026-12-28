@@ -23,6 +23,8 @@ bool HardcoverTokenStore::saveToFile() const {
   doc["token_obf"] = obfuscation::obfuscateToBase64(token);
   doc["user_id"] = userId;
   doc["privacy_setting_id"] = privacySettingId;
+  doc["quotes"] = static_cast<uint8_t>(quoteMode);
+  doc["quotes_forbidden"] = quotesForbidden;
 
   String json;
   JsonText::write(doc, json);
@@ -60,6 +62,11 @@ bool HardcoverTokenStore::loadFromFile() {
   token = std::move(loaded);
   userId = doc["user_id"] | 0;
   privacySettingId = doc["privacy_setting_id"] | 1;
+  const uint8_t storedMode = doc["quotes"] | 0;
+  quoteMode = storedMode <= static_cast<uint8_t>(HardcoverQuoteMode::Everyone)
+                  ? static_cast<HardcoverQuoteMode>(storedMode)
+                  : HardcoverQuoteMode::Off;
+  quotesForbidden = doc["quotes_forbidden"] | false;
   LOG_DBG("HCS", "Loaded Hardcover token (%zu chars), user %d", token.size(), static_cast<int>(userId));
   return true;
 }
@@ -83,6 +90,7 @@ void HardcoverTokenStore::setToken(const std::string& value) {
   token = std::move(normalised);
   userId = 0;
   privacySettingId = 1;
+  quotesForbidden = false;
   saveToFile();
   LOG_DBG("HCS", "Hardcover token %s (%zu chars)", token.empty() ? "cleared" : "set", token.size());
 }
@@ -93,5 +101,18 @@ void HardcoverTokenStore::setAccount(const int32_t id, const uint8_t privacy) {
   }
   userId = id;
   privacySettingId = privacy;
+  saveToFile();
+}
+
+void HardcoverTokenStore::setQuoteMode(const HardcoverQuoteMode mode) {
+  if (mode == quoteMode) return;
+  quoteMode = mode;
+  quotesForbidden = false;
+  saveToFile();
+}
+
+void HardcoverTokenStore::setQuotesForbidden(const bool forbidden) {
+  if (forbidden == quotesForbidden) return;
+  quotesForbidden = forbidden;
   saveToFile();
 }
