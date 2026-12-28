@@ -525,9 +525,13 @@ the layout is byte-identical to CrossInk's `library.idx` **format version 8, fol
 fields mean something different in this fork (below), so the two firmwares must not reuse
 each other's indexes.
 
+Version 9 also keeps that layout: it reads the series of an EPUB 3 collection
+(`belongs-to-collection`), and the bump makes one rebuild look again at the EPUBs stored without a
+series. Books that have one, and arrival order, carry over.
+
 Version 8 keeps the version 7 layout; the bump only forces one rebuild that drops books
 under `XTCache` (stock Xteink cache) and `System Volume Information`, matched in any FAT
-casing. A version 7 file is still read for reconciliation, so metadata and arrival order
+casing. A version 7 or 8 file is still read for reconciliation, so metadata and arrival order
 carry over; the rebuild never deletes files on the card.
 
 One sorted snapshot of up to 32,767 `.epub` / `.xtc` books. Every section starts on a
@@ -544,7 +548,7 @@ One sorted snapshot of up to 32,767 `.epub` / `.xtc` books. Every section starts
 ```c++
 struct ClixHeader {            // 64 bytes
     char magic[4];              // "CLX1"
-    u8 formatVersion;           // 7
+    u8 formatVersion;           // 9
     u8 foldVersion;             // 3: bump when the fold or a sort key changes
     u8 flags;                   // bit0 ranks degraded, bit1 dedup degraded, bit2 arrival degraded
     u8 metadataEnabled;         // always 1 in this fork
@@ -613,7 +617,7 @@ struct ClxMarkerDir {           // dirCount of these, each followed by pathLen p
 };
 ```
 
-### `/.crosspoint/library.clm` and `/.crosspoint/library.cld` (version 2)
+### `/.crosspoint/library.clm` and `/.crosspoint/library.cld` (version 3)
 
 Metadata parsed from each book, stored the moment it is parsed, so a scan that is cancelled
 or fails resumes without re-reading what it already read. Same layout as CrossInk's
@@ -629,7 +633,7 @@ not validate, 75% of the slots are used, or the payload passes 64 MiB.
 ```c++
 struct CacheHeader {            // 32 bytes at offset 0 of library.clm
     char magic[4];              // "CLM1"
-    u8 version;                 // 2
+    u8 version;                 // 3: series from EPUB 3 collections
     u8 padding[3];
     u32 slotCount;              // 65536
     u32 usedSlots;
@@ -837,6 +841,12 @@ struct PageListBin {
 
 Entries with an empty label, a target outside the spine or an anchor of 50 bytes or more are
 skipped; a label longer than 11 bytes is cut on a UTF-8 boundary; at most 8000 entries are kept.
+
+## To Be Read list: `/.crosspoint/tbr.tsv`
+
+One `path<TAB>title<TAB>author<TAB>flag` line per book, in reading order, at most 50. Owned by
+`src/TbrStore.cpp`. `flag` is `1` for a book that was already finished when it was added; the
+others are dropped once finished. Every change rewrites the file through `tbr.tsv.tmp`.
 
 ## Vocabulary: `/.crosspoint/vocab.tsv`
 

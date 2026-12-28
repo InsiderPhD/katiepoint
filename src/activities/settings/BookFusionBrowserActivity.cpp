@@ -24,6 +24,7 @@
 #include "fontIds.h"
 #include "network/BookFusionDownload.h"
 #include "network/HttpDownloader.h"
+#include "util/BookFinished.h"
 #include "util/TouchListNav.h"
 
 namespace {
@@ -41,6 +42,7 @@ constexpr Category CATEGORIES[] = {
     {StrId::STR_BF_COMPLETED, "completed", nullptr, UIIcon::Check},
     {StrId::STR_BF_ALL_BOOKS, nullptr, nullptr, UIIcon::Files},
 };
+constexpr int CATEGORY_PLAN_TO_READ = 2;
 constexpr int NUM_CATEGORIES = sizeof(CATEGORIES) / sizeof(CATEGORIES[0]);
 
 // Unified category-menu layout: [Search, categories..., shelves...]. Search sits
@@ -227,6 +229,26 @@ void BookFusionBrowserActivity::loadPage(int page) {
   }
   requestUpdate(true);
 
+  const bool ok = fetchPage(page);
+  if (!ok || searchResult.count == 0) {
+    {
+      RenderLock lock(*this);
+      state = ERROR;
+      if (ok) strlcpy(errorMsg, searchActive ? tr(STR_BF_NO_SEARCH_RESULTS) : tr(STR_BF_NO_BOOKS), sizeof(errorMsg));
+    }
+    requestUpdate();
+    return;
+  }
+
+  {
+    RenderLock lock(*this);
+    state = BROWSING;
+    currentPage = page;
+  }
+  requestUpdate();
+}
+
+bool BookFusionBrowserActivity::fetchPage(const int page) {
   // Pick the right list/sort depending on whether we're filtering by shelf or category.
   // Shelf mode bypasses the categorised lists ("currently_reading" etc.) and instead
   // sends `bookshelf_id` so the server returns books from that shelf only.
@@ -243,35 +265,14 @@ void BookFusionBrowserActivity::loadPage(int page) {
   }
 
   if (err != BookFusionSyncClient::OK) {
-    {
-      RenderLock lock(*this);
-      state = ERROR;
-      strlcpy(errorMsg, BookFusionSyncClient::errorString(err), sizeof(errorMsg));
-    }
-    requestUpdate();
-    return;
-  }
-
-  if (searchResult.count == 0) {
-    {
-      RenderLock lock(*this);
-      state = ERROR;
-      strlcpy(errorMsg, queryParam != nullptr ? tr(STR_BF_NO_SEARCH_RESULTS) : tr(STR_BF_NO_BOOKS), sizeof(errorMsg));
-    }
-    requestUpdate();
-    return;
+    strlcpy(errorMsg, BookFusionSyncClient::errorString(err), sizeof(errorMsg));
+    return false;
   }
 
   for (int i = 0; i < searchResult.count; ++i) {
     BookFusionDownload::localFilename(searchResult.books[i], downloadedFlags[i]);
   }
-
-  {
-    RenderLock lock(*this);
-    state = BROWSING;
-    currentPage = page;
-  }
-  requestUpdate();
+  return true;
 }
 
 void BookFusionBrowserActivity::startDownload(int bookIndex) {
@@ -290,6 +291,35 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
     requestUpdate();
     return;
   }
+
+  const bool wasOnCard = downloadedFlags[bookIndex];
+  std::string filename;
+  const Transfer outcome = transferBook(bookIndex, /*partOfRun=*/false, filename);
+  if (outcome != Transfer::Done) {
+    {
+      RenderLock lock(*this);
+      state = ERROR;
+      if (outcome == Transfer::Unavailable) strlcpy(errorMsg, tr(STR_BF_BOOK_UNAVAILABLE), sizeof(errorMsg));
+    }
+    requestUpdate();
+    return;
+  }
+
+  // Not for a copy downloaded again: that book may have been taken off the list on purpose.
+  tbrAttempted = browsingPlanToRead() && !wasOnCard;
+  if (tbrAttempted) tbrResult = TbrStore::add(filename, book.title, book.authors);
+
+  {
+    RenderLock lock(*this);
+    state = DOWNLOAD_COMPLETE;
+  }
+  requestUpdate(true);
+}
+
+BookFusionBrowserActivity::Transfer BookFusionBrowserActivity::transferBook(const int bookIndex, const bool partOfRun,
+                                                                            std::string& filename) {
+  const auto& book = searchResult.books[bookIndex];
+  stopRequested = false;
 
   {
     RenderLock lock(*this);
@@ -311,7 +341,7 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   // the card wherever it has been renamed or moved to, rather than adding a
   // second one under the original name.
   bool alreadyOnCard = false;
-  const std::string filename = BookFusionDownload::localFilename(book, alreadyOnCard);
+  filename = BookFusionDownload::localFilename(book, alreadyOnCard);
   // The transfer lands in a .part scratch file and is renamed on success. The
   // library browsers filter by extension, so a half-downloaded book never
   // shows up as an openable (and broken) EPUB, and a later attempt — this
@@ -352,6 +382,11 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
     strlcpy(self->downloadStatus, tr(STR_DOWNLOAD_RETRYING), sizeof(self->downloadStatus));
     self->requestUpdate(true);
   };
+  if (partOfRun) {
+    hooks.progress = [](void* ctx, size_t, size_t) { static_cast<BookFusionBrowserActivity*>(ctx)->pollForStop(); };
+    hooks.cancelFlag = &stopRequested;
+    hooks.addToRecents = false;
+  }
 
   // Pre-fetch the cover before the pre-signed-URL round trip. `book.coverUrl`
   // is already in memory from the search response. The cover is tiny (~30 KB)
@@ -369,27 +404,17 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   const auto transfer =
       BookFusionDownload::downloadBook(book, partPath, filename, downloadUrl, sizeof(downloadUrl), hooks);
   if (transfer.urlError != BookFusionSyncClient::OK) {
-    {
-      RenderLock lock(*this);
-      state = ERROR;
-      if (transfer.urlError == BookFusionSyncClient::NOT_FOUND) {
-        strlcpy(errorMsg, tr(STR_BF_BOOK_UNAVAILABLE), sizeof(errorMsg));
-      } else {
-        strlcpy(errorMsg, BookFusionSyncClient::errorString(transfer.urlError), sizeof(errorMsg));
-      }
+    if (transfer.urlError == BookFusionSyncClient::NOT_FOUND) {
+      return Transfer::Unavailable;
     }
-    requestUpdate();
-    return;
+    strlcpy(errorMsg, BookFusionSyncClient::errorString(transfer.urlError), sizeof(errorMsg));
+    return Transfer::Failed;
   }
+  if (transfer.dlResult == HttpDownloader::ABORTED) return Transfer::Stopped;
   if (transfer.dlResult != HttpDownloader::OK) {
-    {
-      RenderLock lock(*this);
-      state = ERROR;
-      BookFusionDownload::describeFailure(transfer.dlResult, HttpDownloader::lastHttpStatus(),
-                                          Storage.exists(partPath.c_str()), errorMsg, sizeof(errorMsg));
-    }
-    requestUpdate();
-    return;
+    BookFusionDownload::describeFailure(transfer.dlResult, HttpDownloader::lastHttpStatus(),
+                                        Storage.exists(partPath.c_str()), errorMsg, sizeof(errorMsg));
+    return transfer.dlResult == HttpDownloader::FILE_ERROR ? Transfer::CardFailed : Transfer::Failed;
   }
 
   // EPUB transfer done — the remaining work (metadata parse, sidecar write,
@@ -403,15 +428,314 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
                                      sizeof(downloadedCoverPath), hooks);
 
   downloadedFlags[bookIndex] = true;
+  return Transfer::Done;
+}
 
+bool BookFusionBrowserActivity::browsingPlanToRead() const {
+  return currentCategory == CATEGORY_PLAN_TO_READ && currentBookshelfId == 0 && !searchActive;
+}
+
+// --- All to TBR ---
+
+void BookFusionBrowserActivity::startTbrRun() {
+  // Drops finished and deleted books from the list first, which can make room. Freed again before
+  // the first request.
+  std::vector<TbrStore::Entry> entries;
+  const bool readable = TbrStore::load(entries);
   {
     RenderLock lock(*this);
-    state = DOWNLOAD_COMPLETE;
+    tbrRun = TbrRun{};
+    tbrRun.total = searchResult.totalCount;
+    if (readable) {
+      state = TBR_CHECKING;
+    } else {
+      state = ERROR;
+      strlcpy(errorMsg, tr(STR_TBR_SAVE_FAILED), sizeof(errorMsg));
+    }
   }
-  requestUpdate(true);
+  requestUpdate();
+}
+
+// Books on the card join the list as their page comes in, so a stop or a lost connection keeps
+// what was found so far.
+void BookFusionBrowserActivity::checkTbrPage() {
+  if (stopPressed()) {
+    showTbrSummary();
+    return;
+  }
+  requestUpdateAndWait();
+  if (!fetchPage(tbrRun.page)) {
+    tbrRun.failed = true;
+    showTbrSummary();
+    return;
+  }
+  tbrRun.total = searchResult.totalCount;
+  for (int i = 0; i < searchResult.count && !tbrRun.listFull && !tbrRun.failed; i++) {
+    const BookFusionBook& book = searchResult.books[i];
+    tbrRun.checked++;
+    bool present = false;
+    std::string path = BookFusionDownload::localFilename(book, present);
+    // A PDF opened before is on the list, and in the statistics, as the EPUB made from it.
+    if (const std::string converted = BookFusionDownload::readerPath(path);
+        present && Storage.exists(converted.c_str())) {
+      path = converted;
+    }
+    if (!present) {
+      if (!BookFusionDownload::formatIsSupported(book)) {
+        tbrRun.unsupported++;
+      } else if (BookFinished::isFinished(BookFusionDownload::readerPath(path))) {
+        tbrRun.finished++;
+      } else {
+        tbrRun.missing++;
+        tbrRun.missingBytes += book.downloadSize;
+        if (BookFusionDownload::formatIsEpub(book) && BookFusionDownload::isLarge(book)) tbrRun.large++;
+      }
+      continue;
+    }
+    switch (TbrStore::add(path, book.title, book.authors)) {
+      case TbrStore::AddResult::Added:
+        tbrRun.added++;
+        break;
+      case TbrStore::AddResult::Listed:
+        tbrRun.listed++;
+        break;
+      case TbrStore::AddResult::Finished:
+        tbrRun.finished++;
+        break;
+      case TbrStore::AddResult::Full:
+        tbrRun.listFull = true;
+        break;
+      case TbrStore::AddResult::Failed:
+        tbrRun.failed = true;
+        strlcpy(errorMsg, tr(STR_TBR_SAVE_FAILED), sizeof(errorMsg));
+        break;
+    }
+  }
+  if (tbrRun.listFull || tbrRun.failed) {
+    showTbrSummary();
+  } else if (searchResult.hasMore && searchResult.count > 0) {
+    tbrRun.page++;
+  } else {
+    tbrRun.checkDone = true;
+    showTbrSummary();
+  }
+}
+
+bool BookFusionBrowserActivity::canDownloadForTbr() const {
+  return tbrRun.checkDone && tbrRun.missing > 0 && tbrRun.room > 0;
+}
+
+void BookFusionBrowserActivity::startTbrDownloads() {
+  RenderLock lock(*this);
+  // A second pass asks for the refused ones again.
+  tbrRun.missing += tbrRun.unavailable;
+  tbrRun.unavailable = 0;
+  tbrRun.page = 1;
+  tbrRun.index = 0;
+  tbrRun.pageLoaded = false;
+  tbrRun.toDownload = std::min<uint16_t>(tbrRun.missing, tbrRun.room);
+  tbrRun.tried = 0;
+  tbrRun.failuresInARow = 0;
+  tbrRun.failed = false;
+  tbrRun.downloading = true;
+  state = TBR_NEXT_PAGE;
+}
+
+// The list is read again page by page instead of keeping the ids: searchResult holds one page,
+// and the books already fetched are skipped because they are on the card now.
+void BookFusionBrowserActivity::downloadNextForTbr() {
+  if (stopPressed()) {
+    showTbrSummary();
+    return;
+  }
+  if (!tbrRun.pageLoaded) {
+    {
+      RenderLock lock(*this);
+      state = TBR_NEXT_PAGE;
+    }
+    requestUpdateAndWait();
+    if (!fetchPage(tbrRun.page)) {
+      tbrRun.failed = true;
+      showTbrSummary();
+      return;
+    }
+    tbrRun.pageLoaded = true;
+    tbrRun.index = 0;
+  }
+  for (; tbrRun.index < searchResult.count; tbrRun.index++) {
+    if (downloadedFlags[tbrRun.index]) continue;
+    const BookFusionBook& book = searchResult.books[tbrRun.index];
+    if (!BookFusionDownload::formatIsSupported(book)) continue;
+    bool present = false;
+    const std::string path = BookFusionDownload::localFilename(book, present);
+    if (!BookFinished::isFinished(BookFusionDownload::readerPath(path))) break;
+  }
+  if (tbrRun.index >= searchResult.count) {
+    if (!searchResult.hasMore || searchResult.count == 0) {
+      showTbrSummary();
+      return;
+    }
+    tbrRun.page++;
+    tbrRun.pageLoaded = false;
+    return;
+  }
+
+  const int index = tbrRun.index++;
+  const BookFusionBook& book = searchResult.books[index];
+  tbrRun.tried++;
+  std::string filename;
+  const Transfer outcome = transferBook(index, /*partOfRun=*/true, filename);
+  // Guarded: the list can change on BookFusion between the check and the download.
+  const auto noLongerMissing = [this] {
+    if (tbrRun.missing > 0) tbrRun.missing--;
+  };
+  bool giveUp = false;
+  switch (outcome) {
+    case Transfer::Done:
+      tbrRun.failuresInARow = 0;
+      noLongerMissing();
+      tbrRun.missingBytes -= std::min<uint64_t>(tbrRun.missingBytes, book.downloadSize);
+      if (BookFusionDownload::formatIsEpub(book) && BookFusionDownload::isLarge(book) && tbrRun.large > 0) {
+        tbrRun.large--;
+      }
+      switch (TbrStore::add(filename, book.title, book.authors)) {
+        case TbrStore::AddResult::Added:
+          tbrRun.added++;
+          tbrRun.room--;
+          break;
+        case TbrStore::AddResult::Listed:
+          tbrRun.listed++;
+          break;
+        case TbrStore::AddResult::Finished:  // BookFusion's own progress says so
+          tbrRun.finished++;
+          break;
+        case TbrStore::AddResult::Full:
+          tbrRun.room = 0;
+          break;
+        case TbrStore::AddResult::Failed:
+          tbrRun.failed = true;
+          giveUp = true;
+          strlcpy(errorMsg, tr(STR_TBR_SAVE_FAILED), sizeof(errorMsg));
+          break;
+      }
+      break;
+    case Transfer::Unavailable:
+      tbrRun.failuresInARow = 0;
+      noLongerMissing();
+      tbrRun.unavailable++;
+      break;
+    case Transfer::Failed:
+      tbrRun.failed = true;
+      giveUp = ++tbrRun.failuresInARow >= 2;
+      break;
+    case Transfer::CardFailed:
+      tbrRun.failed = true;
+      giveUp = true;
+      break;
+    case Transfer::Stopped:
+      ignoreBackRelease = true;
+      showTbrSummary();
+      return;
+  }
+  if (tbrRun.room == 0) tbrRun.listFull = true;
+  if (giveUp || tbrRun.listFull) showTbrSummary();
+}
+
+void BookFusionBrowserActivity::showTbrSummary() {
+  std::vector<TbrStore::Entry> entries;
+  TbrStore::load(entries);
+  {
+    RenderLock lock(*this);
+    tbrRun.room = static_cast<uint8_t>(TbrStore::MAX_ENTRIES - std::min(entries.size(), TbrStore::MAX_ENTRIES));
+    if (tbrRun.room == 0) tbrRun.listFull = true;
+    tbrRun.downloading = false;
+    state = TBR_SUMMARY;
+  }
+  requestUpdate();
+}
+
+// Between the blocking steps of a run. A press inside one is only seen while Back is still down.
+bool BookFusionBrowserActivity::stopPressed() {
+  if (!mappedInput.isPressed(MappedInputManager::Button::Back) &&
+      !mappedInput.wasPressed(MappedInputManager::Button::Back) &&
+      !mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    return false;
+  }
+  ignoreBackRelease = true;
+  return true;
+}
+
+void BookFusionBrowserActivity::pollForStop() {
+  // Runs inside the transfer with the render lock held: poll, set a flag,
+  // nothing else. Throttled: each poll reaches the GT911 over I2C on the X4 Pro.
+  const unsigned long now = millis();
+  if (now - lastStopPollMs < 250) return;
+  lastStopPollMs = now;
+  mappedInput.update();
+  if (mappedInput.isPressed(MappedInputManager::Button::Back) ||
+      mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    LOG_INF("BFB", "Stop requested");
+    stopRequested = true;
+  }
+}
+
+void BookFusionBrowserActivity::renderTbrRun() {
+  const int maxWidth = renderer.getScreenWidth() - 40;
+  const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID) + 10;
+  int y = renderer.getScreenHeight() / 2 - (state == TBR_SUMMARY ? 4 : 1) * lineHeight;
+  char line[96];
+  const auto text = [&](const char* message, const bool bold = false) {
+    const auto style = bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    for (const auto& part : renderer.wrappedText(UI_10_FONT_ID, message, maxWidth, 5, style)) {
+      renderer.drawCenteredText(UI_10_FONT_ID, y, part.c_str(), true, style);
+      y += lineHeight;
+    }
+  };
+  // One line per count that is not zero.
+  const auto count = [&](const char* format, const unsigned value) {
+    if (value == 0) return;
+    snprintf(line, sizeof(line), format, value);
+    text(line);
+  };
+
+  if (state != TBR_SUMMARY) {
+    text(tr(STR_BF_TBR_CHECKING), true);
+    if (state == TBR_CHECKING && tbrRun.total > 0) {
+      snprintf(line, sizeof(line), tr(STR_BF_TBR_CHECKED_FORMAT), tbrRun.checked, tbrRun.total);
+      text(line);
+    }
+    const auto labels = mappedInput.mapLabels(tr(STR_SEARCH_STOP), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    return;
+  }
+
+  snprintf(line, sizeof(line), tr(STR_TBR_ADDED_FORMAT), static_cast<unsigned>(tbrRun.added));
+  text(line, true);
+  count(tr(STR_TBR_SYNC_LISTED_FORMAT), tbrRun.listed);
+  count(tr(STR_TBR_SYNC_FINISHED_FORMAT), tbrRun.finished);
+  count(tr(STR_BF_TBR_REFUSED_FORMAT), tbrRun.unsupported + tbrRun.unavailable);
+  count(tr(STR_TBR_SYNC_MISSING_FORMAT), tbrRun.missing);
+  // With less room than books, the size would be of more than Download fetches.
+  if (canDownloadForTbr() && tbrRun.missing <= tbrRun.room) {
+    count(tr(STR_BF_TBR_SIZE_FORMAT), static_cast<unsigned>((tbrRun.missingBytes + (1u << 20) - 1) >> 20));
+  }
+  if (canDownloadForTbr()) count(tr(STR_BF_TBR_LARGE_FORMAT), tbrRun.large);
+  if (tbrRun.listFull) text(tr(STR_TBR_FULL));
+  if (tbrRun.failed) {
+    y += lineHeight / 2;
+    text(errorMsg);
+  }
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), canDownloadForTbr() ? tr(STR_DOWNLOAD) : "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
 void BookFusionBrowserActivity::loop() {
+  // First: between two books of a run the last one's DOWNLOADING card is still up.
+  if (tbrRun.downloading) {
+    downloadNextForTbr();
+    return;
+  }
+
   if (state == WIFI_SELECTION || state == LOADING || state == DOWNLOADING) {
     return;
   }
@@ -471,6 +795,24 @@ void BookFusionBrowserActivity::loop() {
       selectedCategory = ButtonNavigator::previousPageIndex(selectedCategory, total, pageItems);
       requestUpdate();
     });
+    return;
+  }
+
+  if (state == TBR_CHECKING) {
+    checkTbrPage();
+    return;
+  }
+
+  if (state == TBR_SUMMARY) {
+    if (ignoreBackRelease) {
+      ignoreBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      loadPage(1);  // searchResult holds whichever page the run ended on
+    } else if (canDownloadForTbr() && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      startTbrDownloads();
+    }
     return;
   }
 
@@ -559,13 +901,20 @@ void BookFusionBrowserActivity::loop() {
       return;
     }
 
+    // Plan to Read gives the front Right key to All to TBR, so only the side keys step there.
+    const bool planToRead = browsingPlanToRead();
+    if (planToRead && mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+      startTbrRun();
+      return;
+    }
+
     // Tap = step through the current page. Falling off either end loads the
     // adjacent API page so paging works without requiring the hold-Up/Down
     // gesture. Coming back from a forward fall, the cursor lands on the
     // first item of the new page; coming back from a backward fall, it
     // lands on the last item — both keep "one step at a time" feeling
     // continuous across the page break.
-    buttonNavigator.onNextRelease([this, totalItems] {
+    const auto nextBook = [this, totalItems] {
       if (selectedIndex == totalItems - 1) {
         if (searchResult.hasMore) {
           loadPage(currentPage + 1);
@@ -582,9 +931,9 @@ void BookFusionBrowserActivity::loop() {
       }
       selectedIndex = ButtonNavigator::nextIndex(selectedIndex, totalItems);
       requestUpdate();
-    });
+    };
 
-    buttonNavigator.onPreviousRelease([this, totalItems] {
+    const auto previousBook = [this, totalItems] {
       // First item, not on page 1 → step back a page.
       // First item, already on page 1, and we know there are more pages →
       //   wrap all the way around to the last page.
@@ -610,7 +959,15 @@ void BookFusionBrowserActivity::loop() {
       }
       selectedIndex = ButtonNavigator::previousIndex(selectedIndex, totalItems);
       requestUpdate();
-    });
+    };
+
+    if (planToRead) {
+      buttonNavigator.onRelease({MappedInputManager::Button::Down}, nextBook);
+      buttonNavigator.onRelease({MappedInputManager::Button::Up}, previousBook);
+    } else {
+      buttonNavigator.onNextRelease(nextBook);
+      buttonNavigator.onPreviousRelease(previousBook);
+    }
 
     // Hold = flip to the next/previous API page. Pagination is server-side
     // (only `hasMore` is known, not the total page count), so we just bounce off
@@ -659,8 +1016,13 @@ void BookFusionBrowserActivity::loop() {
         break;
     }
 
-    buttonNavigator.onNextContinuous(nextApiPage);
-    buttonNavigator.onPreviousContinuous(previousApiPage);
+    if (planToRead) {
+      buttonNavigator.onContinuous({MappedInputManager::Button::Down}, nextApiPage);
+      buttonNavigator.onContinuous({MappedInputManager::Button::Up}, previousApiPage);
+    } else {
+      buttonNavigator.onNextContinuous(nextApiPage);
+      buttonNavigator.onPreviousContinuous(previousApiPage);
+    }
   }
 }
 
@@ -797,6 +1159,13 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     return;
   }
 
+  if (state == TBR_CHECKING || state == TBR_NEXT_PAGE || state == TBR_SUMMARY) {
+    renderTbrRun();
+    if (SETTINGS.darkMode) renderer.invertScreen();
+    renderer.displayBuffer();
+    return;
+  }
+
   if (state == ERROR) {
     // Failure reasons run to a few sentences; wrap them and centre the block
     // on the same midline a one-line message has always used.
@@ -905,6 +1274,14 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
 
     downloadStatusY = y;           // Shared with the fast-path partial repaint
     downloadScreenPainted = true;  // Card now lives in the persistent framebuffer
+    if (tbrRun.downloading) {
+      // Below the band drawDownloadDynamic() clears.
+      snprintf(line, sizeof(line), tr(STR_BF_TBR_BOOK_FORMAT), static_cast<unsigned>(tbrRun.tried),
+               static_cast<unsigned>(std::max(tbrRun.tried, tbrRun.toDownload)));
+      renderer.drawCenteredText(UI_10_FONT_ID, y + 44, line);
+      const auto labels = mappedInput.mapLabels(tr(STR_SEARCH_STOP), "", "", "");
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    }
     drawDownloadDynamic(y);
     if (SETTINGS.darkMode) renderer.invertScreen();
     renderer.displayBuffer();
@@ -938,6 +1315,26 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     const int maxWidth = pageWidth - 40;
     auto title = renderer.truncatedText(UI_10_FONT_ID, downloadTitle, maxWidth);
     renderer.drawCenteredText(UI_10_FONT_ID, textBaseY + 30, title.c_str());
+    if (tbrAttempted) {
+      const char* note = nullptr;
+      switch (tbrResult) {
+        case TbrStore::AddResult::Added:
+          note = tr(STR_TBR_ADDED);
+          break;
+        case TbrStore::AddResult::Listed:
+          note = tr(STR_ON_YOUR_TBR);
+          break;
+        case TbrStore::AddResult::Full:
+          note = tr(STR_TBR_FULL);
+          break;
+        case TbrStore::AddResult::Failed:
+          note = tr(STR_TBR_SAVE_FAILED);
+          break;
+        case TbrStore::AddResult::Finished:
+          break;
+      }
+      if (note) renderer.drawCenteredText(UI_10_FONT_ID, textBaseY + 60, note);
+    }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     if (SETTINGS.darkMode) renderer.invertScreen();
@@ -992,8 +1389,15 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     }
   }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_DOWNLOAD), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (browsingPlanToRead()) {
+    // Right runs All to TBR here, so its label must not trade places with the one beside it.
+    const auto labels =
+        mappedInput.mapLabels(tr(STR_BACK), tr(STR_DOWNLOAD), "", tr(STR_BF_ALL_TO_TBR), /*directional=*/false);
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/true);
+  } else {
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_DOWNLOAD), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  }
   if (SETTINGS.darkMode) renderer.invertScreen();
   renderer.displayBuffer();
 }

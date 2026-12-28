@@ -175,6 +175,9 @@ class BookMetadataCache {
   // from RAM when the bounded size cache is populated, otherwise read from SD.
   CacheSize getSpineCumulativeSize(int index);
   TocEntry getTocEntry(int index);
+  // Every TOC entry's level into `out` (getTocCount() bytes), in one sequential pass that
+  // skips the strings. False on a read error; `out` is then partly filled.
+  bool readTocLevels(uint8_t* out);
   int getSpineCount() const { return spineCount; }
   int getTocCount() const { return tocCount; }
   bool isLoaded() const { return loaded; }

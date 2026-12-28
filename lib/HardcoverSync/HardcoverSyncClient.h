@@ -48,6 +48,19 @@ struct HardcoverPushResult {
   bool markedRead = false;
 };
 
+/** One book of a Hardcover shelf, valid only inside the visitor it is passed to. */
+class HardcoverShelfBook {
+ public:
+  HardcoverShelfBook(const char* title, const void* json) : title(title), json(json) {}
+
+  const char* const title;
+  // True when a contributor carries the author's surname, or when there is no author to check.
+  bool isBy(const char* localAuthor) const;
+
+ private:
+  const void* json;  // the book's JsonVariantConst; ArduinoJson stays out of this header
+};
+
 /**
  * Client for the Hardcover.app GraphQL API (https://api.hardcover.app/v1/graphql).
  *
@@ -92,11 +105,8 @@ class HardcoverSyncClient {
   // skip bringing WiFi up at all. SD read only, no network.
   static bool isUpToDate(const char* epubPath, float percent, bool finished);
 
-  // End-of-book rating prompt. shouldAskForRating: a token is saved and this
-  // book has neither a rating nor a "Not now" recorded. queueRating stores the
-  // choice (1-5; 0 = declined) in the book's sidecar; the next push sends it,
-  // so it works with no connection at the time of asking.
-  static bool shouldAskForRating(const char* epubPath);
+  // Stores the choice (1-5; 0 = declined) in the book's sidecar. The next push
+  // sends it, so it works with no connection at the time of asking.
   static void queueRating(const char* epubPath, uint8_t rating);
   // The stored rating (1-5, 0 = none); *pending = true while it is still queued.
   static uint8_t currentRating(const char* epubPath, bool* pending = nullptr);
@@ -109,6 +119,10 @@ class HardcoverSyncClient {
   static void forgetSyncState(const char* epubPath);
 
   static const char* errorString(Error error);
+
+  // Every book on the account's Want to Read shelf, most recently added first, 20 per request at
+  // one request a second. WiFi must be up; read only.
+  static Error forEachWantToRead(void (*visit)(void* context, const HardcoverShelfBook& book), void* context);
 
   // The link screen (Dev Mode, book context menu > Hardcover). WiFi must be up.
   // The Hardcover book this EPUB is linked to; NOT_FOUND when it has no link.

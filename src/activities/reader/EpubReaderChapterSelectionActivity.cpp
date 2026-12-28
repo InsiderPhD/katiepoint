@@ -2,13 +2,68 @@
 
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <Logging.h>
 
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/TouchListNav.h"
 
-int EpubReaderChapterSelectionActivity::getTotalItems() const { return epub->getTocItemsCount(); }
+namespace {
+// Right-hand strip of a row that belongs to the +/- marker, on rows that have one.
+constexpr int MARKER_ZONE_W = uiFontScaled(48);
+}  // namespace
+
+int EpubReaderChapterSelectionActivity::getTotalItems() const {
+  return treeActive ? tree.visibleCount() : epub->getTocItemsCount();
+}
+
+int EpubReaderChapterSelectionActivity::markerZoneX() const {
+  // Mirrors render()'s contentX + contentWidth: only landscape CCW has a gutter on the right.
+  const bool gutterRight = renderer.getOrientation() == GfxRenderer::Orientation::LandscapeCounterClockwise;
+  return renderer.getScreenWidth() - (gutterRight ? 30 : 0) - MARKER_ZONE_W;
+}
+
+void EpubReaderChapterSelectionActivity::drawFoldMarker(const int tocIndex, const int rowY, const bool selected) const {
+  constexpr int ARM = uiFontScaled(6);
+  constexpr int STROKE = 2;
+  const int cx = markerZoneX() + MARKER_ZONE_W / 2;
+  const int cy = rowY + ROW_H / 2;
+  renderer.fillRect(cx - ARM, cy - STROKE / 2, ARM * 2, STROKE, !selected);
+  if (!tree.isOpen(tocIndex)) renderer.fillRect(cx - STROKE / 2, cy - ARM, STROKE, ARM * 2, !selected);
+}
+
+void EpubReaderChapterSelectionActivity::setBranchOpen(const int tocIndex, const bool open) {
+  {
+    RenderLock lock(*this);  // render() walks the rows this rebuilds
+    if (!tree.setBranchOpen(tocIndex, open)) return;
+    selectorIndex = tree.rowOf(tocIndex);
+  }
+  requestUpdate();
+}
+
+void EpubReaderChapterSelectionActivity::collapseSelected() {
+  const int tocIndex = tocIndexForRow(selectorIndex);
+  if (tree.isOpen(tocIndex)) {
+    setBranchOpen(tocIndex, false);
+    return;
+  }
+  const int parent = tree.parentOf(tocIndex);
+  if (parent < 0) return;
+  selectorIndex = tree.rowOf(parent);
+  requestUpdate();
+}
+
+void EpubReaderChapterSelectionActivity::expandSelected() {
+  const int tocIndex = tocIndexForRow(selectorIndex);
+  if (!tree.hasChildren(tocIndex)) return;
+  if (!tree.isOpen(tocIndex)) {
+    setBranchOpen(tocIndex, true);
+    return;
+  }
+  selectorIndex++;  // an open entry's first sub-entry is the next row
+  requestUpdate();
+}
 
 // Top edge of the first row's highlight band. Mirrors render()'s
 // fillRect(..., 60 + contentY + row * 30 - 2, ..., 30): the band starts 2px
@@ -46,9 +101,17 @@ void EpubReaderChapterSelectionActivity::onEnter() {
     return;
   }
 
-  selectorIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
-  if (selectorIndex == -1) {
-    selectorIndex = 0;
+  const int currentTocIndex = std::max(0, epub->getTocIndexForSpineIndex(currentSpineIndex));
+  selectorIndex = currentTocIndex;
+  treeActive = false;
+  if (tree.allocate(epub->getTocItemsCount())) {
+    if (epub->readTocLevels(tree.levels())) {
+      tree.start(getPageItems(), currentTocIndex);
+      treeActive = true;
+      selectorIndex = tree.rowOf(currentTocIndex);
+    }
+  } else if (epub->getTocItemsCount() > 0) {
+    LOG_ERR("CHAP", "No memory to fold %d chapters", epub->getTocItemsCount());
   }
 
   // Trigger first update
@@ -59,14 +122,15 @@ void EpubReaderChapterSelectionActivity::onExit() { Activity::onExit(); }
 
 // The Confirm short-press body, also fired by a Full Touch tap on the selected row.
 void EpubReaderChapterSelectionActivity::activateSelectedChapter() {
-  const auto newSpineIndex = epub->getSpineIndexForTocIndex(selectorIndex);
+  const int tocIndex = tocIndexForRow(selectorIndex);
+  const auto newSpineIndex = epub->getSpineIndexForTocIndex(tocIndex);
   if (newSpineIndex == -1) {
     ActivityResult result;
     result.isCancelled = true;
     setResult(std::move(result));
     finish();
   } else {
-    setResult(ChapterResult{newSpineIndex, selectorIndex});
+    setResult(ChapterResult{newSpineIndex, tocIndex});
     finish();
   }
 }
@@ -91,6 +155,11 @@ void EpubReaderChapterSelectionActivity::loop() {
         const int pageStartIndex = selectorIndex / pageItems * pageItems;
         const int itemIndex = pageStartIndex + row;
         if (itemIndex < totalItems) {
+          const int tocIndex = tocIndexForRow(itemIndex);
+          if (contact == TouchListNav::Contact::Tap && canFold() && lx >= markerZoneX() && tree.hasChildren(tocIndex)) {
+            setBranchOpen(tocIndex, !tree.isOpen(tocIndex));
+            return;
+          }
           const bool activate = TouchListNav::tapActivates(mappedInput, contact, itemIndex, selectorIndex);
           const bool moved = itemIndex != selectorIndex;
           selectorIndex = itemIndex;
@@ -116,15 +185,31 @@ void EpubReaderChapterSelectionActivity::loop() {
     finish();
   }
 
-  buttonNavigator.onNextRelease([this, totalItems] {
+  // A nested list gives the front pair to folding and steps with the side pair alone.
+  using Button = MappedInputManager::Button;
+  const auto next = [this, totalItems] {
     selectorIndex = ButtonNavigator::nextIndex(selectorIndex, totalItems);
     requestUpdate();
-  });
-
-  buttonNavigator.onPreviousRelease([this, totalItems] {
+  };
+  const auto previous = [this, totalItems] {
     selectorIndex = ButtonNavigator::previousIndex(selectorIndex, totalItems);
     requestUpdate();
-  });
+  };
+  if (canFold()) {
+    if (mappedInput.wasReleased(Button::Left)) {
+      collapseSelected();
+      return;
+    }
+    if (mappedInput.wasReleased(Button::Right)) {
+      expandSelected();
+      return;
+    }
+    buttonNavigator.onRelease({Button::Down}, next);
+    buttonNavigator.onRelease({Button::Up}, previous);
+  } else {
+    buttonNavigator.onNextRelease(next);
+    buttonNavigator.onPreviousRelease(previous);
+  }
 
   // Full Touch: a vertical swipe turns a page, matching the held side key.
   if (TouchListNav::pageSwipe(mappedInput, totalItems, pageItems, selectorIndex)) {
@@ -132,15 +217,21 @@ void EpubReaderChapterSelectionActivity::loop() {
     return;
   }
 
-  buttonNavigator.onNextContinuous([this, totalItems, pageItems] {
+  const auto nextPage = [this, totalItems, pageItems] {
     selectorIndex = ButtonNavigator::nextPageIndex(selectorIndex, totalItems, pageItems);
     requestUpdate();
-  });
-
-  buttonNavigator.onPreviousContinuous([this, totalItems, pageItems] {
+  };
+  const auto previousPage = [this, totalItems, pageItems] {
     selectorIndex = ButtonNavigator::previousPageIndex(selectorIndex, totalItems, pageItems);
     requestUpdate();
-  });
+  };
+  if (canFold()) {
+    buttonNavigator.onContinuous({Button::Down}, nextPage);
+    buttonNavigator.onContinuous({Button::Up}, previousPage);
+  } else {
+    buttonNavigator.onNextContinuous(nextPage);
+    buttonNavigator.onPreviousContinuous(previousPage);
+  }
 }
 
 void EpubReaderChapterSelectionActivity::render(RenderLock&&) {
@@ -179,14 +270,17 @@ void EpubReaderChapterSelectionActivity::render(RenderLock&&) {
     const int displayY = listTop + (ROW_H - renderer.getLineHeight(UI_10_FONT_ID)) / 2 + i * ROW_H;
     const bool isSelected = (itemIndex == selectorIndex);
 
-    auto item = epub->getTocItem(itemIndex);
+    const int tocIndex = tocIndexForRow(itemIndex);
+    auto item = epub->getTocItem(tocIndex);
+    const bool hasMarker = canFold() && tree.hasChildren(tocIndex);
 
     // Indent per TOC level while keeping content within the gutter-safe region.
     const int indentSize = contentX + 20 + (item.level - 1) * 15;
-    const std::string chapterName =
-        renderer.truncatedText(UI_10_FONT_ID, item.title.c_str(), contentWidth - 40 - indentSize);
+    const std::string chapterName = renderer.truncatedText(
+        UI_10_FONT_ID, item.title.c_str(), contentWidth - (hasMarker ? MARKER_ZONE_W : 40) - indentSize);
 
     renderer.drawText(UI_10_FONT_ID, indentSize, displayY, chapterName.c_str(), !isSelected);
+    if (hasMarker) drawFoldMarker(tocIndex, listTop + i * ROW_H, isSelected);
   }
 
   // Page count, in the strip every scrollable screen reserves for it. A TOC is
@@ -195,7 +289,9 @@ void EpubReaderChapterSelectionActivity::render(RenderLock&&) {
   GUI.drawPageIndicator(renderer, listAreaRect(), selectorIndex / pageItems + 1,
                         (totalItems + pageItems - 1) / pageItems);
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const auto labels = canFold()
+                          ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_COLLAPSE), tr(STR_EXPAND), false)
+                          : mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   if (SETTINGS.darkMode) renderer.invertScreen();

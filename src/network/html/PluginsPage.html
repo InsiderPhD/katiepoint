@@ -57,26 +57,7 @@
       margin: 15px 0;
       box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
     }
-    .nav-links {
-      margin: 20px 0;
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .nav-links a {
-      padding: 10px 20px;
-      color: var(--font-color);
-      text-decoration: none;
-      border-radius: 4px;
-    }
-    .nav-links a.active {
-      background-color: var(--accent-color);
-      color: white;
-    }
-    .nav-links a:not(.active):hover {
-      background-color: var(--accent-hover-color);
-      color: white;
-    }
+    <!--#include file="shared/NavLinks.css.inc" -->
     .empty-note {
       color: var(--label-color);
       text-align: center;
@@ -284,10 +265,6 @@
       h1 {
         font-size: 1.3em;
       }
-      .nav-links a {
-        padding: 8px 12px;
-        font-size: 0.9em;
-      }
       #plugin-container {
         gap: 10px;
         margin: 10px 0;
@@ -326,17 +303,8 @@
   </style>
 </head>
 <body>
+  <!--#include file="shared/NavLinks.html.inc" -->
   <h1>🧩 Plugins</h1>
-
-  <div class="nav-links">
-    <a href="/">Home</a>
-    <a href="/files">File Manager</a>
-    <a href="/fonts">Fonts</a>
-    <a href="/sleep-themes">Sleep Themes</a>
-    <a href="/bookfusion">BookFusion</a>
-    <a href="/settings">Settings</a>
-    <a href="/plugins" class="active">Plugins</a>
-  </div>
 
   <div id="plugin-status" class="loader-container">
     <span class="loader"></span>

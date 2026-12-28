@@ -1251,15 +1251,16 @@ void GfxRenderer::drawImage(const uint8_t bitmap[], const int x, const int y, co
   display.drawImage(bitmap, rotatedX, rotatedY, width, height);
 }
 
-void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, const int width, const int height) const {
+void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, const int width, const int height,
+                           const bool ink) const {
   // Icon bitmaps are stored pre-rotated for Portrait: `width` panel rows of
   // `height` pixels each, a clear bit = ink. Portrait blits them straight in,
   // except into a 16-level plane, where ink is the plane mask's call (drawPixel).
-  if (orientation == Portrait && renderMode != GRAY16_PLANE) {
+  if (ink && orientation == Portrait && renderMode != GRAY16_PLANE) {
     display.drawImageTransparent(bitmap, y, getScreenWidth() - width - x, height, width);
     return;
   }
-  // Any other orientation: un-rotate each ink pixel back to its logical
+  // Any other orientation, or white: un-rotate each ink pixel back to its logical
   // position and let drawPixel() rotate it for the current orientation.
   // Icons are tiny (16-32 px), so the per-pixel path costs nothing noticeable.
   const int rowBytes = (height + 7) / 8;
@@ -1267,7 +1268,7 @@ void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, con
     const uint8_t* src = bitmap + row * rowBytes;
     for (int col = 0; col < height; col++) {
       if (!(src[col >> 3] & (0x80 >> (col & 7)))) {
-        drawPixel(x + width - 1 - row, y + col, true);
+        drawPixel(x + width - 1 - row, y + col, ink);
       }
     }
   }

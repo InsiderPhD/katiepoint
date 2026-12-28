@@ -639,7 +639,7 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
                          const std::function<UIIcon(int index)>& rowIcon,
                          const std::function<std::string(int index)>& rowValue, bool highlightValue,
                          const std::function<bool(int index)>& rowDimmed, const char* pageIndicatorOverride,
-                         bool largeText) const {
+                         bool largeText, const int trailingWidth) const {
   largeText = largeText && !CROSSPOINT_UI_FONT_LARGE;  // every list is already a size up there
   const ListGeometry geo = listGeometry(rect, selectedIndex, rowSubtitle != nullptr, largeText);
   // Values share the title's size on a large-text list.
@@ -683,7 +683,7 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
   // Draw selection
   int contentWidth = rect.width - 5;
   if (selectedIndex >= 0) {
-    renderer.fillRect(0, rect.y + selectedIndex % pageItems * rowHeight - 2, rect.width, rowHeight);
+    renderer.fillRect(rect.x, rect.y + selectedIndex % pageItems * rowHeight - 2, rect.width, rowHeight);
   }
   // Draw all items
   const int pageStartIndex = geo.pageStart;
@@ -700,7 +700,7 @@ void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
       }
     }
     const int valueReservation = valueTextWidth > 0 ? valueTextWidth + BaseMetrics::values.contentSidePadding : 0;
-    const int textWidth = contentWidth - BaseMetrics::values.contentSidePadding * 2 - valueReservation;
+    const int textWidth = contentWidth - BaseMetrics::values.contentSidePadding * 2 - valueReservation - trailingWidth;
 
     // Draw name
     auto itemName = rowTitle(i);

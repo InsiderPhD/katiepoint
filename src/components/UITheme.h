@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "CrossPointSettings.h"
+#include "TbrStore.h"
 #include "components/themes/BaseTheme.h"
 
 class UITheme {
@@ -55,7 +56,7 @@ class UITheme {
 
   // File browser context menu (book rows get the full list, other files only
   // the file actions).
-  static constexpr int BOOK_OPTIONS_COUNT = 10;
+  static constexpr int BOOK_OPTIONS_COUNT = 11;
   static constexpr int BOOK_OPT_MARK_READ = 0;
   static constexpr int BOOK_OPT_RESET_PROGRESS = 1;
   static constexpr int BOOK_OPT_SHELVE = 2;
@@ -66,6 +67,10 @@ class UITheme {
   static constexpr int BOOK_OPT_PIN = 7;  // Pin / Unpin from Shelf; only on a theme with homePinnedBooks
   static constexpr int BOOK_OPT_RENAME = 8;
   static constexpr int BOOK_OPT_SYNC = 9;  // Sync Book; only for an EPUB with a sync account
+  static constexpr int BOOK_OPT_TBR = 10;  // Add to / Remove from TBR
+  static const char* tbrOptionLabel(TbrStore::State state);
+  // Option row height for a book popup: 34 px, less when `count` rows would not fit `available`.
+  static int popupOptionHeight(int available, int count);
 
   // Fills ids[] with the BOOK_OPT_* values currently visible (honoring Dev Mode —
   // Delete Book Cache is hidden when Dev Mode is off; Delete Clippings appears only when
@@ -88,7 +93,8 @@ class UITheme {
                                                      const char* folderPath, int progressPercent,
                                                      int selectedOptionIndex, bool includeDeleteClippings,
                                                      bool pinned = false, bool fileOnly = false,
-                                                     bool includeSync = false);
+                                                     bool includeSync = false,
+                                                     TbrStore::State tbr = TbrStore::State::NotListed);
 
   // dark: draw the popup in dark-mode colours (black card, white text) on top of
   // whatever the framebuffer holds, so the caller must NOT invertScreen()

@@ -637,6 +637,15 @@ void clampTags(std::string& tags) {
                     st.previous->header().metadataEnabled == st.readMetadata &&
                     priorRecord.metadataStatus == expectedStatus &&
                     (!extractionExpected || st.previous->header().formatVersion >= 7);
+    // Before version 9 an EPUB 3 collection was not read as a series: look again, once, at
+    // the EPUBs that have none.
+    if (reuseMetadata && isEpub && extractionExpected && st.previous->header().formatVersion < 9) {
+      reuseMetadata = st.previous->readSeries(priorRecord, series) && !series.empty();
+      if (st.previous->ioFailed()) {
+        st.failed = true;
+        return false;
+      }
+    }
   }
   // A fold update invalidates derived sort keys, not the stored book metadata.
   const bool reuseSortKeys = reuseMetadata && st.previous->header().foldVersion == CLIX_FOLD_VERSION;

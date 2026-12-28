@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "CrossPointSettings.h"
+#include "CrossPointState.h"
 #include "SleepImage.h"
 #include "SleepThemeFormat.h"
 #include "SleepThemeText.h"
@@ -327,13 +328,14 @@ struct FlowCursor {
 class Painter {
  public:
   Painter(GfxRenderer& renderer, const ThemeFonts& fonts, const char* strings, const uint16_t stringsSize,
-          const std::string& coverPath, const std::string& sleepImagePath, GreyPlan* grey)
+          const std::string& coverPath, const std::string& sleepImagePath, const std::string* tbrCovers, GreyPlan* grey)
       : renderer(renderer),
         fonts(fonts),
         strings(strings),
         stringsSize(stringsSize),
         coverPath(coverPath),
         sleepImagePath(sleepImagePath),
+        tbrCovers(tbrCovers),
         grey(grey) {}
 
   void paint(const Element& e) const {
@@ -576,15 +578,19 @@ class Painter {
   }
 
   void paintCover(const Element& e) const {
-    // book.cover and sleep.image were resolved before painting; a
+    // book.cover, tbr.N.cover and sleep.image were resolved before painting; a
     // recent.N.cover is an image already cached on the SD card, looked up here.
     std::string recentPath;
     SleepThemeVars::Id id;
     const bool named = coverVar(templateOf(e), id);
     const bool isSleepImage = named && id == SleepThemeVars::Id::SleepImage;
-    const bool isRecent = named && !isSleepImage && id != SleepThemeVars::Id::BookCover;
+    const int tbr = named ? SleepThemeVars::tbrCoverSlot(id) : -1;
+    const bool isRecent = named && !isSleepImage && tbr < 0 && id != SleepThemeVars::Id::BookCover;
     if (isRecent && !SleepThemeVars::recentCoverPath(id, recentPath)) return;
-    const std::string& path = isSleepImage ? sleepImagePath : isRecent ? recentPath : coverPath;
+    const std::string& path = isSleepImage ? sleepImagePath
+                              : tbr >= 0   ? tbrCovers[tbr]
+                              : isRecent   ? recentPath
+                                           : coverPath;
     if (path.empty()) return;
     LOG_DBG("STH", "Cover %s: %s", templateOf(e), path.c_str());
     FsFile file;
@@ -723,6 +729,7 @@ class Painter {
   uint16_t stringsSize;
   const std::string& coverPath;
   const std::string& sleepImagePath;
+  const std::string* tbrCovers;  // TBR_SLOTS of them
   GreyPlan* grey;
 };
 
@@ -1046,6 +1053,7 @@ bool draw(GfxRenderer& renderer, const char* themeName, GreyPlan* grey) {
   // so every element showing it shows the same one.
   std::string coverPath;
   std::string sleepImagePath;
+  std::string tbrCovers[SleepThemeVars::TBR_SLOTS];
   bool coverDone = false;
   bool sleepImageDone = false;
   for (uint8_t i = 0; i < header.elementCount; i++) {
@@ -1065,8 +1073,16 @@ bool draw(GfxRenderer& renderer, const char* themeName, GreyPlan* grey) {
     if (named && id == SleepThemeVars::Id::SleepImage) {
       if (!sleepImageDone && !SleepImage::pickPath(sleepImagePath)) sleepImagePath.clear();
       sleepImageDone = true;
+    } else if (const int slot = named ? SleepThemeVars::tbrCoverSlot(id) : -1; slot >= 0) {
+      // Made now if the book was never opened: seconds once, then it is cached.
+      std::string book;
+      if (tbrCovers[slot].empty() && SleepThemeVars::tbrBookPath(slot, book) &&
+          !SleepCover::resolveBmpPath(renderer, book, /*cropped=*/false, tbrCovers[slot])) {
+        tbrCovers[slot].clear();
+      }
     } else if ((!named || id == SleepThemeVars::Id::BookCover) && !coverDone) {
-      if (!SleepCover::resolveBmpPath(renderer, (e.flags & FLAG_CONTAIN) == 0, coverPath)) coverPath.clear();
+      if (!SleepCover::resolveBmpPath(renderer, APP_STATE.openEpubPath, (e.flags & FLAG_CONTAIN) == 0, coverPath))
+        coverPath.clear();
       coverDone = true;
     }
   }
@@ -1086,7 +1102,7 @@ bool draw(GfxRenderer& renderer, const char* themeName, GreyPlan* grey) {
   const TrackSpacesScope trackSpaces(renderer);
   // Images first, then any static art that sits in front of them, then live
   // text and bars, which are always in front.
-  const Painter painter(renderer, fonts, strings, header.stringTableSize, coverPath, sleepImagePath, grey);
+  const Painter painter(renderer, fonts, strings, header.stringTableSize, coverPath, sleepImagePath, tbrCovers, grey);
   for (uint8_t i = 0; i < header.elementCount; i++) {
     const Element e = elementAt(layout, i);
     if (static_cast<ElementKind>(e.kind) == ElementKind::Cover) painter.paint(e);

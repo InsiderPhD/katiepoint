@@ -228,6 +228,8 @@ inline void appendDisplaySettings(SettingSink& v) {
 #endif
   v.push_back(SettingInfo::Toggle(StrId::STR_SLEEP_FULL_REFRESH, &CrossPointSettings::sleepFullRefresh,
                                   "sleepFullRefresh", StrId::STR_CAT_DISPLAY));
+  v.push_back(SettingInfo::Toggle(StrId::STR_PREPARE_WHILE_CHARGING, &CrossPointSettings::prepareWhileCharging,
+                                  "prepareWhileCharging", StrId::STR_CAT_DISPLAY));
   v.push_back(SettingInfo::Enum(
       StrId::STR_REFRESH_FREQ, &CrossPointSettings::refreshFrequency,
       {StrId::STR_PAGES_1, StrId::STR_PAGES_5, StrId::STR_PAGES_10, StrId::STR_PAGES_15, StrId::STR_PAGES_30},
@@ -458,14 +460,14 @@ inline void appendControlSettings(SettingSink& v) {
   // edited only via the in-activity sort menu. Listed here so JsonSettingsIO
   // round-trips it through settings.json. The enumValues just exist for
   // validation clamping in loadSettings; users never see them.
-  v.push_back(
-      SettingInfo::Enum(StrId::STR_SORT_BY, &CrossPointSettings::sortMode,
-                        {StrId::STR_SORT_ALPHA_ASC, StrId::STR_SORT_ALPHA_DESC, StrId::STR_SORT_AUTHOR_ASC,
-                         StrId::STR_SORT_AUTHOR_DESC, StrId::STR_SORT_LAST_OPENED_NEW, StrId::STR_SORT_LAST_OPENED_OLD,
-                         StrId::STR_SORT_PROGRESS_MOST, StrId::STR_SORT_PROGRESS_LEAST, StrId::STR_SORT_DATE_ADDED_NEW,
-                         StrId::STR_SORT_DATE_ADDED_OLD, StrId::STR_SORT_BOOKFUSION_FIRST,
-                         StrId::STR_SORT_BOOKFUSION_LAST, StrId::STR_SORT_TAG_ASC, StrId::STR_SORT_TAG_DESC},
-                        "sortMode"));
+  v.push_back(SettingInfo::Enum(
+      StrId::STR_SORT_BY, &CrossPointSettings::sortMode,
+      {StrId::STR_SORT_ALPHA_ASC, StrId::STR_SORT_ALPHA_DESC, StrId::STR_SORT_AUTHOR_ASC, StrId::STR_SORT_AUTHOR_DESC,
+       StrId::STR_SORT_LAST_OPENED_NEW, StrId::STR_SORT_LAST_OPENED_OLD, StrId::STR_SORT_PROGRESS_MOST,
+       StrId::STR_SORT_PROGRESS_LEAST, StrId::STR_SORT_DATE_ADDED_NEW, StrId::STR_SORT_DATE_ADDED_OLD,
+       StrId::STR_SORT_BOOKFUSION_FIRST, StrId::STR_SORT_BOOKFUSION_LAST, StrId::STR_SORT_TAG_ASC,
+       StrId::STR_SORT_TAG_DESC, StrId::STR_SORT_SERIES_ORDER, StrId::STR_SORT_TBR},
+      "sortMode"));
   // Grouped-view (Tags/Authors/Series) sort. Hidden from the settings UI like
   // sortMode — edited only via the in-activity sort menu. The 15 enumValues exist
   // only for load-time clamping (so SeriesIndexAsc=14 validates); the default
@@ -838,8 +840,8 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // hidden field rows each), textDarkness,
 // wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat, edgeLightGestures
 // the four edgeSwipe* rows and disableEdgeGestures, crossInkStatsSync, readingGuideLines,
-// vocabSaveMode, pluginHubPromptHidden
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 132;
+// vocabSaveMode, pluginHubPromptHidden, prepareWhileCharging
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 133;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

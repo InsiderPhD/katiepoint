@@ -28,6 +28,7 @@
 #include "MappedInputManager.h"
 #include "ReadingStatsDetailActivity.h"
 #include "RecentBooksStore.h"
+#include "TbrStore.h"
 #include "activities/settings/HardcoverBookActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -508,6 +509,10 @@ void GroupBrowserActivity::dispatchBookAction(BookContextMenu::Action action, co
       RECENT_BOOKS.saveToFile();
       requestUpdate(true);
       break;
+    case BookContextMenu::Action::Tbr:
+      TbrStore::toggle(path, contextMenu.title(), contextMenu.author());
+      requestUpdate();
+      break;
     case BookContextMenu::Action::Pin:
       RECENT_BOOKS.togglePin(path);
       requestUpdate(true);
@@ -542,6 +547,7 @@ void GroupBrowserActivity::dispatchBookAction(BookContextMenu::Action action, co
                                if (FsHelpers::hasEpubExtension(path)) Epub(path, "/.crosspoint").clearCache();
                                Storage.remove(path.c_str());
                                RECENT_BOOKS.removeBook(path);
+                               TbrStore::remove(path);
                                RECENT_BOOKS.saveToFile();
                                LibraryScan::invalidateIndex();  // deleted file must drop from the shared index
 

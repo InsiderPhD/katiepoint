@@ -7,6 +7,7 @@
 #include "../Activity.h"
 #include "../util/FileRenameFlow.h"
 #include "RecentBooksStore.h"
+#include "TbrStore.h"
 #include "components/SortMenu.h"
 #include "sorting/SortMode.h"
 #include "util/ButtonNavigator.h"
@@ -58,6 +59,7 @@ class FileBrowserActivity final : public Activity {
   std::string bookOptionsAuthor;
   int bookOptionsProgress = -1;
   bool bookOptionsHasClippings = false;
+  TbrStore::State bookOptionsTbr = TbrStore::State::NotListed;  // sampled when the menu opens
   bool bookOptionsSyncable = false;  // SyncBookLauncher::canSync, sampled when the menu opens
 
   FileRenameFlow renameFlow;

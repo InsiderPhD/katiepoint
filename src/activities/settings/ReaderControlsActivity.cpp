@@ -222,6 +222,8 @@ const char* ReaderControlsActivity::actionName(const CrossPointSettings::READER_
       return tr(STR_GO_TO_PERCENT);
     case CrossPointSettings::READER_ACTION_FONT_LAYOUT:
       return tr(STR_FONT_LAYOUT_PREVIEW);
+    case CrossPointSettings::READER_ACTION_RETURN_TO_PLACE:
+      return tr(STR_READER_ACTION_RETURN_TO_PLACE);
     default:
       return tr(STR_NONE_OPT);
   }

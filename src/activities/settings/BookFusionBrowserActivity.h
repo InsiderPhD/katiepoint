@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <string>
 
 #include "BookFusionSyncClient.h"
+#include "TbrStore.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
@@ -15,6 +18,10 @@ struct Rect;
  * Selecting a book fetches a pre-signed download URL, streams the EPUB
  * to the SD card, and writes a BookFusion sidecar via BookFusionBookIdStore
  * so that progress sync works immediately after download.
+ *
+ * The Plan to Read list feeds the To Be Read list: a book downloaded from it is
+ * added at the end, and "All to TBR" adds every book of it that is on the card,
+ * then offers to download the others.
  *
  * Requires a linked BookFusion account (token in BF_TOKEN_STORE).
  */
@@ -33,7 +40,13 @@ class BookFusionBrowserActivity final : public Activity {
   // The remaining states (confirm / downloading / complete / error) are single
   // prompts with no rows to aim at, so they keep the global tap-is-Confirm
   // injection, which activates the highlighted option.
-  bool handlesDirectTouch() const override { return state == BROWSING || state == CATEGORY_SELECTION; }
+  // The All to TBR summary is one too, but its Confirm can start an hour of
+  // downloads, so only the button itself counts there.
+  bool handlesDirectTouch() const override {
+    return state == BROWSING || state == CATEGORY_SELECTION || state == TBR_SUMMARY;
+  }
+  // The summary's Download is only on its button.
+  bool tapActivatesConfirm() const override { return handlesDirectTouch() && state != TBR_SUMMARY; }
 
  private:
   enum State {
@@ -44,6 +57,9 @@ class BookFusionBrowserActivity final : public Activity {
     CONFIRM_LARGE_DOWNLOAD,
     DOWNLOADING,
     DOWNLOAD_COMPLETE,
+    TBR_CHECKING,   // All to TBR: reading the Plan to Read list, a page per loop pass
+    TBR_NEXT_PAGE,  // All to TBR: finding the next book to download; each is a DOWNLOADING
+    TBR_SUMMARY,
     ERROR
   };
 
@@ -115,6 +131,38 @@ class BookFusionBrowserActivity final : public Activity {
   int downloadStatusY = 0;             // Y of the status line, shared by full + partial repaint
   void drawDownloadDynamic(int statusY);
 
+  // One run of All to TBR.
+  struct TbrRun {
+    int page = 1;
+    int index = 0;            // next book of searchResult to look at while downloading
+    bool pageLoaded = false;  // searchResult holds `page`
+    int checked = 0;
+    int total = 0;  // books on the list, 0 when the server does not say
+    uint16_t added = 0;
+    uint16_t listed = 0;
+    uint16_t finished = 0;
+    uint16_t missing = 0;  // not on the card, and still to download
+    uint16_t large = 0;    // of those, EPUBs over LARGE_BOOK_WARN_BYTES
+    uint64_t missingBytes = 0;
+    uint16_t unsupported = 0;    // audio books
+    uint16_t unavailable = 0;    // the server refused them
+    uint16_t toDownload = 0;     // books this download pass will try
+    uint16_t tried = 0;          // of those, started
+    uint8_t failuresInARow = 0;  // two end the pass
+    uint8_t room = 0;            // free places on the list when the check ended
+    bool downloading = false;    // between startTbrDownloads() and the summary
+    bool checkDone = false;      // the whole list was read
+    bool listFull = false;
+    bool failed = false;  // errorMsg says why
+  };
+  TbrRun tbrRun;
+  volatile bool stopRequested = false;  // Back during a run's transfer
+  unsigned long lastStopPollMs = 0;
+  bool ignoreBackRelease = false;  // the Back that stopped a run must not close its summary
+  // What became of a single download from Plan to Read, for the complete screen.
+  bool tbrAttempted = false;
+  TbrStore::AddResult tbrResult = TbrStore::AddResult::Added;
+
   char errorMsg[224] = {};  // "Download failed: <reason> <resume hint> <log hint>" runs to ~190 chars
 
   // List body shared by both list states (category menu and BROWSING book
@@ -133,5 +181,24 @@ class BookFusionBrowserActivity final : public Activity {
   void beginBrowse();
   void loadShelvesAndShowMenu();
   void loadPage(int page);
+  // Fetches a page into searchResult and looks its books up on the card. False with errorMsg set
+  // when the request failed. Nothing may render during the call.
+  bool fetchPage(int page);
   void startDownload(int bookIndex);
+
+  enum class Transfer : uint8_t { Done, Unavailable, Failed, CardFailed, Stopped };
+  // The whole download of one book, on the DOWNLOADING screen, which it leaves up. errorMsg is set
+  // for Failed and CardFailed. Part of an All to TBR run: Back stops it, and Recent Books is left alone.
+  Transfer transferBook(int bookIndex, bool partOfRun, std::string& filename);
+
+  bool browsingPlanToRead() const;
+  void startTbrRun();
+  void checkTbrPage();
+  void startTbrDownloads();
+  void downloadNextForTbr();
+  void showTbrSummary();
+  bool canDownloadForTbr() const;
+  bool stopPressed();
+  void pollForStop();
+  void renderTbrRun();
 };

@@ -21,6 +21,7 @@
 #include <memory>
 
 #include "HardcoverBookStore.h"
+#include "HardcoverTitleMatch.h"
 #include "HardcoverTokenStore.h"
 
 namespace {
@@ -40,10 +41,16 @@ constexpr size_t MAX_RESPONSE_BYTES = 8192;
 constexpr uint32_t MISS_RETRY_SECONDS = 7UL * 24UL * 3600UL;
 
 // user_books.status_id values.
+constexpr int STATUS_WANT_TO_READ = 1;
 constexpr int STATUS_READING = 2;
 constexpr int STATUS_READ = 3;
 
 constexpr size_t MAX_SEARCH_CANDIDATES = 5;
+
+// Shelf books per request: about 5 KB of the 8 KB a response may take. The page cap (1,000
+// books, some 50 seconds) only stops a server that never runs out.
+constexpr int SHELF_PAGE_BOOKS = 20;
+constexpr int SHELF_MAX_PAGES = 50;
 
 // Dated day replays per push. Each is a request at the one-per-second spacing,
 // so this bounds a first push of a long-read book (~15s) and fits inside the
@@ -61,6 +68,12 @@ constexpr char Q_SEARCH[] = "query($q:String!){search(query:$q,query_type:\"Book
 constexpr char Q_BOOKS[] =
     "query($ids:[Int!]){books(where:{id:{_in:$ids}}){id title pages default_ebook_edition{id pages isbn_13}"
     "contributions{author{name}}}}";
+// The Want to Read shelf, latest first. A few contributors are enough: a translator or
+// narrator may be listed before the author.
+constexpr char Q_SHELF[] =
+    "query($u:Int!,$s:Int!,$n:Int!,$o:Int!){user_books(where:{user_id:{_eq:$u},status_id:{_eq:$s}},"
+    "order_by:[{date_added:desc},{id:desc}],limit:$n,offset:$o)"
+    "{book{title contributions(limit:5){author{name}}}}}";
 constexpr char Q_USER_BOOK[] =
     "query($b:Int!,$u:Int!){user_books(where:{book_id:{_eq:$b},user_id:{_eq:$u}},limit:1)"
     "{id status_id user_book_reads(order_by:{id:desc},limit:1){id started_at finished_at}}}";
@@ -80,6 +93,9 @@ constexpr char M_UPDATE_READ[] =
 constexpr char M_SET_RATING[] = "mutation($id:Int!,$r:numeric!){update_user_book(id:$id,object:{rating:$r}){error id}}";
 
 using Error = HardcoverSyncClient::Error;
+using hardcover::authorSurnameKey;
+using hardcover::looksLikeCompanion;
+using hardcover::titleKey;
 
 // Closes the connection when a public call returns, however it returns. Nothing
 // wolfSSL allocated may outlive the call (see the header).
@@ -347,60 +363,6 @@ Error linkByIsbn(const char* isbn13, HardcoverBookLink& link) {
   return Error::OK;
 }
 
-// Title key for matching: lowercase ASCII letters and digits, non-ASCII bytes
-// kept as-is, everything else dropped. With cutAtSubtitle the key stops at the
-// first colon: "The Hobbit: or There and Back Again" -> "thehobbit".
-void titleKey(const char* title, char* out, const size_t outLen, const bool cutAtSubtitle) {
-  size_t n = 0;
-  // The cut key stops at a subtitle (':') and at a bracketed tag: an EPUB's
-  // "The Ballad of Songbirds and Snakes (A Hunger Games Novel)" must key the
-  // same as Hardcover's "The Ballad of Songbirds and Snakes", or every push
-  // re-matches the book (and, until 2.0.1, dropped the link's queued rating).
-  const auto cutsHere = [cutAtSubtitle](const char c) { return cutAtSubtitle && (c == ':' || c == '(' || c == '['); };
-  for (const char* p = title; *p && !cutsHere(*p) && n + 1 < outLen; ++p) {
-    const auto c = static_cast<unsigned char>(*p);
-    if (c >= 0x80) {
-      out[n++] = static_cast<char>(c);
-    } else if (isalnum(c)) {
-      out[n++] = static_cast<char>(tolower(c));
-    }
-  }
-  out[n] = '\0';
-}
-
-// The EPUB's first author's surname as a key: "Suzanne Collins" and
-// "Collins, Suzanne" both give "collins". Empty when there is no author.
-void authorSurnameKey(const char* author, char* out, const size_t outLen) {
-  out[0] = '\0';
-  if (!author || author[0] == '\0') return;
-  // Only the first of several " & "-joined authors.
-  const char* amp = strstr(author, " & ");
-  const size_t len = amp ? static_cast<size_t>(amp - author) : strlen(author);
-  const char* comma = static_cast<const char*>(memchr(author, ',', len));
-  size_t from = 0;
-  size_t to = len;
-  if (comma) {
-    to = static_cast<size_t>(comma - author);  // "Surname, Given"
-  } else {
-    for (size_t i = len; i > 0; --i) {  // "Given Surname": the last word
-      if (author[i - 1] == ' ') {
-        from = i;
-        break;
-      }
-    }
-  }
-  size_t n = 0;
-  for (size_t i = from; i < to && n + 1 < outLen; ++i) {
-    const auto c = static_cast<unsigned char>(author[i]);
-    if (c >= 0x80) {
-      out[n++] = static_cast<char>(c);
-    } else if (isalnum(c)) {
-      out[n++] = static_cast<char>(tolower(c));
-    }
-  }
-  out[n] = '\0';
-}
-
 // True when any of the Hardcover book's contributors carries the surname, or
 // when the EPUB names no author to check against.
 bool authorMatches(JsonVariantConst book, const char* surname) {
@@ -409,16 +371,6 @@ bool authorMatches(JsonVariantConst book, const char* surname) {
     char key[64];
     titleKey(contribution["author"]["name"] | "", key, sizeof(key), false);
     if (strstr(key, surname) != nullptr) return true;
-  }
-  return false;
-}
-
-// Study guides, summaries and reviews are listed on Hardcover under the book's
-// own title plus a subtitle; cut at the colon they look like the book.
-bool looksLikeCompanion(const char* fullKey) {
-  static constexpr const char* kMarkers[] = {"review", "summary", "studyguide", "analysis", "workbook", "sparknotes"};
-  for (const char* marker : kMarkers) {
-    if (strstr(fullKey, marker) != nullptr) return true;
   }
   return false;
 }
@@ -885,13 +837,6 @@ bool HardcoverSyncClient::isUpToDate(const char* epubPath, const float percent, 
   return recentlyMissed(link) || (linkIsUpToDate(link, percent, finished) && !link.ratingPending);
 }
 
-bool HardcoverSyncClient::shouldAskForRating(const char* epubPath) {
-  if (!HC_TOKEN_STORE.hasToken() || !epubPath) return false;
-  HardcoverBookLink link;
-  if (!HardcoverBookStore::load(epubPath, link)) return true;  // never synced: still worth asking
-  return !link.ratingAsked && link.rating == 0;
-}
-
 uint8_t HardcoverSyncClient::currentRating(const char* epubPath, bool* pending) {
   HardcoverBookLink link;
   if (!epubPath || !HardcoverBookStore::load(epubPath, link)) {
@@ -1116,4 +1061,41 @@ bool HardcoverSyncClient::linkTo(const char* epubPath, const HardcoverCandidate&
   LOG_INF("HCS", "Linked by hand to \"%s\": book %d edition %d (%d pages)", pick.title, static_cast<int>(pick.bookId),
           static_cast<int>(pick.editionId), static_cast<int>(pick.pages));
   return HardcoverBookStore::save(epubPath, link);
+}
+
+bool HardcoverShelfBook::isBy(const char* localAuthor) const {
+  char surname[32];
+  authorSurnameKey(localAuthor, surname, sizeof(surname));
+  return authorMatches(*static_cast<const JsonVariantConst*>(json), surname);
+}
+
+HardcoverSyncClient::Error HardcoverSyncClient::forEachWantToRead(void (*visit)(void* context,
+                                                                                const HardcoverShelfBook& book),
+                                                                  void* context) {
+  if (!HC_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  ConnectionScope scope;
+  if (HC_TOKEN_STORE.getUserId() == 0) {
+    const Error err = queryAccount();
+    if (err != OK) return err;
+  }
+  for (int page = 0; page < SHELF_MAX_PAGES; page++) {
+    JsonDocument request;
+    request["query"] = Q_SHELF;
+    JsonObject vars = request["variables"].to<JsonObject>();
+    vars["u"] = HC_TOKEN_STORE.getUserId();
+    vars["s"] = STATUS_WANT_TO_READ;
+    vars["n"] = SHELF_PAGE_BOOKS;
+    vars["o"] = page * SHELF_PAGE_BOOKS;
+    JsonDocument response;
+    const Error err = runQuery(request, response);
+    if (err != OK) return err;
+    JsonArrayConst rows = response["data"]["user_books"];
+    if (rows.isNull()) return JSON_ERROR;
+    for (JsonVariantConst row : rows) {
+      const JsonVariantConst book = row["book"];
+      visit(context, HardcoverShelfBook(book["title"] | "", &book));
+    }
+    if (rows.size() < static_cast<size_t>(SHELF_PAGE_BOOKS)) break;
+  }
+  return OK;
 }

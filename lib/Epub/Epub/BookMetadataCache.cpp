@@ -715,6 +715,36 @@ BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
   return readTocEntry(bookFile);
 }
 
+bool BookMetadataCache::readTocLevels(uint8_t* const out) {
+  if (!loaded || !out) return false;
+  if (tocCount == 0) return true;
+  // Records are contiguous and in LUT order (buildBookBin), so the LUT is needed for the first
+  // one only. Window: 512 bytes on the heap for this call (over the 256-byte stack budget).
+  uint32_t firstPos = 0;
+  if (!bookFile.seek(lutOffset + sizeof(uint32_t) * spineCount) || !readExact(bookFile, &firstPos, sizeof(firstPos)) ||
+      !bookFile.seek(firstPos)) {
+    LOG_ERR("BMC", "readTocLevels: cannot reach the TOC records");
+    return false;
+  }
+  serialization::BufferedFileReader in(bookFile, 512);
+  for (uint16_t i = 0; i < tocCount; i++) {
+    for (int s = 0; s < 3; s++) {  // title, href, anchor
+      uint32_t len = 0;
+      if (in.read(&len, sizeof(len)) != sizeof(len) || !in.seek(in.position() + len)) {
+        LOG_ERR("BMC", "readTocLevels: short read at entry %u", i);
+        return false;
+      }
+    }
+    int16_t spineIndex = -1;  // follows the level; read only to step over it
+    if (in.read(&out[i], sizeof(out[i])) != sizeof(out[i]) ||
+        in.read(&spineIndex, sizeof(spineIndex)) != sizeof(spineIndex)) {
+      LOG_ERR("BMC", "readTocLevels: short read at entry %u", i);
+      return false;
+    }
+  }
+  return true;
+}
+
 BookMetadataCache::SpineEntry BookMetadataCache::readSpineEntry(FsFile& file) const {
   SpineEntry entry;
   serialization::readString(file, entry.href);

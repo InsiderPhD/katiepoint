@@ -79,14 +79,17 @@ class CrossPointState {
   // SLEEP_NOT_RECENT when idx is not in the history.
   uint8_t recentSleepAge(uint16_t idx) const;
 
-  // One-shot "open this EPUB at this spot" request, set when a clipping is opened from outside
-  // the reader (Stats > Clippings, Book Info). Memory only, never persisted; consumed by
+  // One-shot "open this EPUB at this spot" request, set when a clipping or a bookmark is opened
+  // from outside the reader (Saved, Stats > Clippings, Book Info). Memory only, never persisted; consumed by
   // EpubReaderActivity::onEnter when the path matches, so it can't leak into a later open.
   struct PendingOpen {
     std::string path;
     uint16_t spineIndex = 0;
     uint16_t page = 0;
     uint16_t pageCount = 0;
+    // Where the page starts in the chapter's text, which holds under any layout; it wins over
+    // `page`. UINT32_MAX = not known.
+    uint32_t visibleTextOffset = UINT32_MAX;
   } pendingOpen;
 
   // One-shot "sync this EPUB as soon as it opens" request from a book context

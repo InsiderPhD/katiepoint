@@ -75,6 +75,10 @@ struct Hooks {
   void (*retrying)(void* ctx) = nullptr;
   // Bytes received during the transfer (no lock held).
   void (*progress)(void* ctx, size_t downloaded, size_t total) = nullptr;
+  // Set to stop the transfer: downloadBook then returns HttpDownloader::ABORTED without retrying.
+  const volatile bool* cancelFlag = nullptr;
+  // Off for a run of many books, which would push the ones being read off the Home screen.
+  bool addToRecents = true;
 };
 
 // One attempt at the API cover: fetch it into the book's cache dir, then build

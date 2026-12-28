@@ -5,6 +5,7 @@
 #include <deque>
 #include <vector>
 
+#include "CollectionSeries.h"
 #include "Epub.h"
 #include "expat.h"
 
@@ -23,6 +24,7 @@ class ContentOpfParser final : public Print {
     IN_BOOK_DATE,
     IN_BOOK_PUBLISHER,
     IN_BOOK_IDENTIFIER,
+    IN_BOOK_COLLECTION,
     IN_MANIFEST,
     IN_SPINE,
     IN_GUIDE,
@@ -48,6 +50,7 @@ class ContentOpfParser final : public Print {
   std::string identifierText;
   bool identifierSchemeIsbn = false;
   bool identifierSchemeAsin = false;
+  CollectionSeries collections;  // EPUB 3 series; used when there is no calibre:series
 
   // Index for fast idref→href lookup (used only for large EPUBs)
   struct ItemIndexEntry {
@@ -79,8 +82,8 @@ class ContentOpfParser final : public Print {
   std::string author;
   std::string language;
   std::string tags;         // dc:subject values, joined with ", "
-  std::string seriesName;   // calibre:series
-  std::string seriesIndex;  // calibre:series_index
+  std::string seriesName;   // calibre:series, else the EPUB 3 collection of type series
+  std::string seriesIndex;  // calibre:series_index, else that collection's group-position
   std::string publisher;    // dc:publisher
   std::string pubDate;      // dc:date (first occurrence)
   std::string rating;       // calibre:rating meta (0-10 scale, as written)

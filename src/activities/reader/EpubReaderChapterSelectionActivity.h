@@ -7,6 +7,7 @@
 #include "components/themes/BaseTheme.h"
 #include "util/ButtonNavigator.h"
 #include "util/HeldButtonGuard.h"
+#include "util/TocTree.h"
 
 struct Rect;
 
@@ -18,7 +19,12 @@ class EpubReaderChapterSelectionActivity final : public Activity {
   // long press): its release must not pick or move a row.
   HeldButtonGuard heldGuard;
   int currentSpineIndex = 0;
+  // Index into the rows on screen, not the TOC: see tocIndexForRow().
   int selectorIndex = 0;
+  // Levels and open branches. Inactive when it could not be allocated or read; the
+  // list is then the plain one, every entry a row.
+  TocTree tree;
+  bool treeActive = false;
 
   // Number of items that fit on a page, derived from logical screen height.
   // This adapts automatically when switching between portrait and landscape.
@@ -26,8 +32,19 @@ class EpubReaderChapterSelectionActivity final : public Activity {
   // Band the rows are laid out in; its bottom strip holds the page count.
   Rect listAreaRect() const;
 
-  // Total TOC items count
+  // Rows in the list: the TOC entries not folded away.
   int getTotalItems() const;
+  int tocIndexForRow(int row) const { return treeActive ? tree.entryAt(row) : row; }
+  // Rows carry a +/- marker and the front Left/Right buttons fold and unfold.
+  bool canFold() const { return treeActive && tree.isNested(); }
+  // Left edge of the +/- marker's tap target, which runs to the content's right edge.
+  int markerZoneX() const;
+  void drawFoldMarker(int tocIndex, int rowY, bool selected) const;
+  // Opens or folds an entry's branch and keeps the cursor on that entry.
+  void setBranchOpen(int tocIndex, bool open);
+  // Left: fold the entry, or go to its parent. Right: open it, or go to its first sub-entry.
+  void collapseSelected();
+  void expandSelected();
 
   // Row pitch; row i spans [listTopY() + i*ROW_H, + ROW_H). Shared by render()
   // and the Full Touch tap hit-testing in loop().

@@ -21,6 +21,7 @@
 #include "components/icons/booka32.h"
 #include "components/icons/bookfusion24.h"
 #include "components/icons/bookfusion32.h"
+#include "components/icons/bookmark32.h"
 #include "components/icons/calendar32.h"
 #include "components/icons/check24.h"
 #include "components/icons/check32.h"
@@ -172,6 +173,8 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         return Hourglass32Icon;
       case UIIcon::BookA:
         return BookA32Icon;
+      case UIIcon::Bookmark:
+        return Bookmark32Icon;
       default:
         return nullptr;
     }
@@ -328,7 +331,7 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
                          const std::function<UIIcon(int index)>& rowIcon,
                          const std::function<std::string(int index)>& rowValue, bool highlightValue,
                          const std::function<bool(int index)>& rowDimmed, const char* pageIndicatorOverride,
-                         bool largeText) const {
+                         bool largeText, const int trailingWidth) const {
   // A large-font build has already put every list a size up.
   const bool large = largeText && rowSubtitle == nullptr && !CROSSPOINT_UI_FONT_LARGE;
   const ListGeometry geo = listGeometry(rect, selectedIndex, rowSubtitle != nullptr, largeText);
@@ -371,13 +374,13 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
       rect.width -
       (totalPages > 1 ? (LyraMetrics::values.scrollBarWidth + LyraMetrics::values.scrollBarRightOffset) : 1);
   if (selectedIndex >= 0) {
-    renderer.fillRoundedRect(LyraMetrics::values.contentSidePadding, rect.y + selectedIndex % pageItems * rowHeight,
-                             contentWidth - LyraMetrics::values.contentSidePadding * 2, rowHeight, cornerRadius,
-                             Color::LightGray);
+    renderer.fillRoundedRect(
+        rect.x + LyraMetrics::values.contentSidePadding, rect.y + selectedIndex % pageItems * rowHeight,
+        contentWidth - LyraMetrics::values.contentSidePadding * 2, rowHeight, cornerRadius, Color::LightGray);
   }
 
   int textX = rect.x + LyraMetrics::values.contentSidePadding + hPaddingInSelection;
-  int textWidth = contentWidth - LyraMetrics::values.contentSidePadding * 2 - hPaddingInSelection * 2;
+  int textWidth = contentWidth - LyraMetrics::values.contentSidePadding * 2 - hPaddingInSelection * 2 - trailingWidth;
   int iconSize;
   if (rowIcon != nullptr) {
     iconSize = (rowSubtitle != nullptr) ? mainMenuIconSize : listIconSize;

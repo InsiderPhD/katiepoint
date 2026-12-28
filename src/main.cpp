@@ -53,6 +53,7 @@
 #include "platform/Gray16TextDemo.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/ButtonNavigator.h"
+#include "util/ChargePrepare.h"
 #include "util/FrontlightScheduler.h"
 #include "util/FrontlightToggle.h"
 #include "util/ProgressAutoSync.h"
@@ -339,6 +340,16 @@ void putTiltSensorToSleepForDeepSleep() {
   LOG_ERR("MAIN", "Tilt sensor did not confirm sleep before deep sleep");
 }
 
+// Lays out the unfinished recent books behind the sleep screen when the setting
+// is on and there is external power. True when it ran, which leaves the
+// framebuffer dirty. A power press while it runs is a wake, answered as the Picco
+// answers one during its USB hold: restart, and boot routes as after a sleep.
+bool prepareBooksWhileCharging() {
+  if (!ChargePrepare::shouldRun()) return false;
+  if (ChargePrepare::run(renderer) == ChargePrepare::Result::PowerPressed) esp_restart();
+  return true;
+}
+
 #if FREEINK_DEVICE_PICCO
 // Sets the function bound to the slide switch (Reader Controls > Slide Switch,
 // one of CrossPointSettings::isSwitchableReaderAction) to the switch's position:
@@ -472,6 +483,7 @@ void chargeWhileAsleepIfPluggedIn() {
   // this is still a sleep, so put it out before the hold. A power press during the
   // hold restarts into a full boot, which restores the light again.
   halFrontlight.off();
+  prepareBooksWhileCharging();
   // A 16-level sleep screen cannot take a B/W strip: hold without one (and
   // without touching the glass), leaving its owed-drive file for the next boot.
   // Otherwise the sleep frame saved before sleeping redraws under the strip.
@@ -488,6 +500,22 @@ void chargeWhileAsleepIfPluggedIn() {
   }
   halFrontlight.off();
   gpio.prepareForDeepSleep();
+  display.deepSleep();
+  powerManager.startDeepSleep(gpio);
+}
+#endif
+}  // namespace
+
+namespace {
+#if !FREEINK_DEVICE_PICCO && !FREEINK_DEVICE_EEGO_A4
+// Plugging a sleeping device in cold-boots it, and setup() sends it straight back
+// to sleep. With Prepare Books While Charging on it does that work first. The
+// panel is brought up but never painted, so it keeps the sleep screen. Never
+// returns.
+void prepareBooksThenSleep() {
+  halFrontlight.off();
+  prepareBooksWhileCharging();
+  putTiltSensorToSleepForDeepSleep();
   display.deepSleep();
   powerManager.startDeepSleep(gpio);
 }
@@ -573,9 +601,20 @@ void enterDeepSleep(bool fromTimeout) {
   HardcoverSync::pushBeforeSleep(renderer);
 
 #if FREEINK_DEVICE_PICCO
-  // Before the USB hold, whose button exit restarts: a restart loses the
+  // Before the two holds below, whose button exits restart: a restart loses the
   // driver's copy of a 16-level sleep screen just as deep sleep does.
   SleepGray16::saveOwedDrive();
+#endif
+
+  // After everything that still needed the frame; it is lent to the inflate.
+  if (prepareBooksWhileCharging()) {
+#if FREEINK_DEVICE_PICCO
+    // The charge strip below redraws over the sleep frame.
+    if (!SleepGray16::isUp()) peekSleepFrameBuffer();
+#endif
+  }
+
+#if FREEINK_DEVICE_PICCO
   if (holdSleepWhileUsbPowered()) {
     // The power button ended the plugged-in hold: that press is a wake. Boot
     // straight back up (the reader/home routing after a reset is the same as
@@ -947,7 +986,9 @@ void setup() {
       // If USB power caused a cold boot, go back to sleep
       LOG_DBG("MAIN", "Wakeup reason: After USB Power");
 #if !FREEINK_DEVICE_PICCO && !FREEINK_DEVICE_EEGO_A4
-      powerManager.startDeepSleep(gpio);
+      // Prepare Books While Charging needs the display's frame and the fonts:
+      // prepareBooksThenSleep() below, once they are up.
+      if (!ChargePrepare::shouldRun()) powerManager.startDeepSleep(gpio);
 #endif
       // EEGO A4: its post-flash reset reads as POWERON over native USB, so a
       // flash would be taken for a USB-power cold boot and sleep (upstream
@@ -1009,6 +1050,9 @@ void setup() {
   LOG_DBG("MAIN", "Starting CrossPoint version " CROSSPOINT_VERSION);
 
   setupDisplayAndFonts(/*seamless=*/!APP_STATE.showBootScreen);
+#if !FREEINK_DEVICE_PICCO && !FREEINK_DEVICE_EEGO_A4
+  if (wakeupReason == HalGPIO::WakeupReason::AfterUSBPower) prepareBooksThenSleep();
+#endif
 #if FREEINK_DEVICE_PICCO
   // Plugged in while asleep: charge with the sleep screen up instead of booting.
   // Before the owed-drive restore, so a 16-level sleep screen stays untouched.

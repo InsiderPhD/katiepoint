@@ -23,6 +23,10 @@ This document describes all HTTP and WebSocket endpoints available on the CrossP
     - [GET `/api/fonts` - List Installed Fonts](#get-apifonts---list-installed-fonts)
     - [POST `/api/fonts/upload` - Upload a Font](#post-apifontsupload---upload-a-font)
     - [POST `/api/fonts/delete` - Delete a Font Family](#post-apifontsdelete---delete-a-font-family)
+    - [GET `/tbr` - To Be Read Page](#get-tbr---to-be-read-page)
+    - [GET `/api/tbr` - Read the To Be Read List](#get-apitbr---read-the-to-be-read-list)
+    - [POST `/api/tbr` - Replace the To Be Read List](#post-apitbr---replace-the-to-be-read-list)
+    - [GET `/api/tbr/library` - Books to Pick From](#get-apitbrlibrary---books-to-pick-from)
     - [SD-card plugin endpoints (X4 Pro / X4C)](#sd-card-plugin-endpoints-x4-pro--x4c)
   - [WebSocket Endpoint](#websocket-endpoint)
     - [Port 81 - Fast Binary Upload](#port-81---fast-binary-upload)
@@ -583,10 +587,51 @@ plus the limits the compiler checks against.
 }
 ```
 
-`kind` is `number`, `text`, `timestamp` or `image` (`book.cover`, `recent.N.cover`,
+`kind` is `number`, `text`, `timestamp` or `image` (`book.cover`, `recent.N.cover`, `tbr.N.cover`,
 `sleep.image`). An empty `value` means unknown right now (no book open, clock not set).
 Making a theme the sleep screen is a `POST /api/settings` with `{"sleepTheme": "<name>"}`
 (`""` for the built-in screen).
+
+---
+
+### GET `/tbr` - To Be Read Page
+
+Search the books on the card, add them to the To Be Read list, reorder and remove them.
+
+**Response:** HTML page (200 OK)
+
+---
+
+### GET `/api/tbr` - Read the To Be Read List
+
+**Response (200 OK):** the books in reading order.
+```json
+{ "max": 50, "books": [{ "path": "/Books/dracula.epub", "title": "Dracula", "author": "Bram Stoker" }] }
+```
+
+---
+
+### POST `/api/tbr` - Replace the To Be Read List
+
+Send the whole list, in order.
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"paths":["/Books/dracula.epub","/Books/carmilla.epub"]}' http://crosspoint.local/api/tbr
+```
+
+Paths that are not books on the card, and repeats, are left out.
+
+**Response:** the saved list, as `GET /api/tbr` (200 OK), `{"error":"paths expected"}` or `{"error":"the list is full"}` (400), or `{"error":"could not write to the SD card"}` (500).
+
+---
+
+### GET `/api/tbr/library` - Books to Pick From
+
+**Response (200 OK):** every EPUB and XTC on the card, with `"finished": true` on those already read. A book copied over since the Library was last opened has its file name as the title.
+```json
+[{ "path": "/Books/dracula.epub", "title": "Dracula", "author": "Bram Stoker", "finished": true }]
+```
 
 ---
 

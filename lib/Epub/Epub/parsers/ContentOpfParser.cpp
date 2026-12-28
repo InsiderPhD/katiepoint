@@ -373,12 +373,21 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
   if (self->state == IN_METADATA && (strcmp(name, "meta") == 0 || strcmp(name, "opf:meta") == 0)) {
     const char* metaName = nullptr;
     const char* metaContent = nullptr;
+    const char* metaProperty = nullptr;
+    const char* metaRefines = nullptr;
+    const char* metaId = nullptr;
 
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "name") == 0) {
         metaName = atts[i + 1];
       } else if (strcmp(atts[i], "content") == 0) {
         metaContent = atts[i + 1];
+      } else if (strcmp(atts[i], "property") == 0) {
+        metaProperty = atts[i + 1];
+      } else if (strcmp(atts[i], "refines") == 0) {
+        metaRefines = atts[i + 1];
+      } else if (strcmp(atts[i], "id") == 0) {
+        metaId = atts[i + 1];
       }
     }
 
@@ -386,8 +395,7 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
       if (strcmp(metaName, "cover") == 0) {
         self->coverItemId = metaContent;
       } else if (strcmp(metaName, "calibre:series") == 0) {
-        // Calibre's custom series metadata. EPUB3-only belongs-to-collection is not
-        // handled here; Calibre always writes the calibre:* pair for back-compat.
+        // Calibre's custom series metadata; wins over an EPUB 3 collection.
         self->seriesName = metaContent;
       } else if (strcmp(metaName, "calibre:series_index") == 0) {
         self->seriesIndex = metaContent;
@@ -398,6 +406,8 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
         // describing the column; we pull only the "#value#" out (string or list).
         self->bookshelf = extractCalibreCustomValue(metaContent);
       }
+    } else if (self->collections.begin(metaProperty, metaRefines, metaId)) {
+      self->state = IN_BOOK_COLLECTION;
     }
     return;
   }
@@ -575,6 +585,11 @@ void XMLCALL ContentOpfParser::characterData(void* userData, const XML_Char* s, 
     return;
   }
 
+  if (self->state == IN_BOOK_COLLECTION) {
+    self->collections.text(s, len);
+    return;
+  }
+
   if (self->state == IN_BOOK_SUBJECT) {
     self->tags.append(s, len);
     return;
@@ -705,8 +720,15 @@ void XMLCALL ContentOpfParser::endElement(void* userData, const XML_Char* name) 
     return;
   }
 
+  if (self->state == IN_BOOK_COLLECTION && (strcmp(name, "meta") == 0 || strcmp(name, "opf:meta") == 0)) {
+    self->collections.end();
+    self->state = IN_METADATA;
+    return;
+  }
+
   if (self->state == IN_METADATA && (strcmp(name, "metadata") == 0 || strcmp(name, "opf:metadata") == 0)) {
     self->state = IN_PACKAGE;
+    if (self->seriesName.empty()) self->collections.resolve(self->seriesName, self->seriesIndex);
     if (self->metadataOnly) self->metadataComplete = true;
     return;
   }

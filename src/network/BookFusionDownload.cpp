@@ -420,11 +420,11 @@ TransferResult downloadBook(const BookFusionBook& book, const std::string& partP
               }
             }
           },
-          true, static_cast<size_t>(book.downloadSize), /*cancelFlag=*/nullptr, /*username=*/"", /*password=*/"",
+          true, static_cast<size_t>(book.downloadSize), hooks.cancelFlag, /*username=*/"", /*password=*/"",
           /*headers=*/{}, /*resumePartial=*/true);
     }
 
-    if (result.dlResult == HttpDownloader::OK) break;
+    if (result.dlResult == HttpDownloader::OK || result.dlResult == HttpDownloader::ABORTED) break;
 
     LOG_ERR("BFB", "Download attempt %d/%d failed for book_id=%lu (err=%d, http=%d)", attempt, MAX_DOWNLOAD_ATTEMPTS,
             static_cast<unsigned long>(book.id), static_cast<int>(result.dlResult), HttpDownloader::lastHttpStatus());
@@ -492,7 +492,7 @@ bool finishPdf(const BookFusionBook& book, const std::string& filename, const Ep
   if (!coverOk) coverOk = fetchCover(book, epub, coverHeight, outThumbPath, outThumbPathLen, hooks);
   if (!coverOk) LOG_ERR("BFB", "BookFusion API cover unavailable after all attempts (PDF: text-only)");
   // Home lists it until it is opened; PdfConvertActivity then moves the entry to the EPUB.
-  RECENT_BOOKS.addBook(filename, book.title, book.authors, epub.getThumbBmpPath());
+  if (hooks.addToRecents) RECENT_BOOKS.addBook(filename, book.title, book.authors, epub.getThumbBmpPath());
   LibraryActivity::invalidateIndexCache();
   LOG_DBG("BFB", "PDF download complete for book_id=%lu; converts on first open", static_cast<unsigned long>(book.id));
   return true;
@@ -528,7 +528,7 @@ bool finishDownload(const BookFusionBook& book, const std::string& filename, Epu
   LOG_DBG("BFB", "EPUB load result: %s", loadSuccess ? "SUCCESS" : "FAILED");
 
   if (loadSuccess) {
-    RECENT_BOOKS.addBook(filename, epub.getTitle(), epub.getAuthor(), epub.getThumbBmpPath());
+    if (hooks.addToRecents) RECENT_BOOKS.addBook(filename, epub.getTitle(), epub.getAuthor(), epub.getThumbBmpPath());
 
     // Written after load() (which rebuilt the cache dir) so it survives.
     saveOrganisation(book, epub);

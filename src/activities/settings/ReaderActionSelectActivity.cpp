@@ -82,6 +82,8 @@ const char* actionDescription(const uint8_t action) {
       return tr(STR_RA_DESC_GO_TO_PERCENT);
     case A::READER_ACTION_FONT_LAYOUT:
       return tr(STR_RA_DESC_FONT_LAYOUT);
+    case A::READER_ACTION_RETURN_TO_PLACE:
+      return tr(STR_RA_DESC_RETURN_TO_PLACE);
     default:
       return tr(STR_RA_DESC_NONE);
   }

@@ -301,6 +301,12 @@ void CrossPointWebServer::begin() {
   server->on("/api/bookfusion/link", HTTP_POST, [this] { handleBookFusionLink(); });
   server->on("/api/bookfusion/unlink", HTTP_POST, [this] { handleBookFusionUnlink(); });
 
+  // To Be Read list (CrossPointWebServerTbr.cpp)
+  server->on("/tbr", HTTP_GET, [this] { handleTbrPage(); });
+  server->on("/api/tbr", HTTP_GET, [this] { handleGetTbr(); });
+  server->on("/api/tbr", HTTP_POST, [this] { handlePostTbr(); });
+  server->on("/api/tbr/library", HTTP_GET, [this] { handleTbrLibrary(); });
+
   // Sleep themes (CrossPointWebServerSleepThemes.cpp)
   server->on("/sleep-themes", HTTP_GET, [this] { handleSleepThemesPage(); });
   server->on("/api/sleep-theme/vars", HTTP_GET, [this] { handleSleepThemeVars(); });

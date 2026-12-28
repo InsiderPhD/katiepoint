@@ -14,6 +14,7 @@
 #include "CrossPointPosition.h"
 #include "CrossPointSettings.h"
 #include "EpubReaderMenuActivity.h"
+#include "JumpReturn.h"
 #include "ReaderActivity.h"
 #include "activities/Activity.h"
 #include "platform/Gray16Support.h"
@@ -149,11 +150,14 @@ class EpubReaderActivity final : public Activity {
   unsigned long readingSessionStartMs = 0UL;
   uint32_t sessionPageTurns = 0;
   bool bookFinishedRecorded = false;
-  // End-of-book Hardcover rating prompt: due once the finish is recorded, asked
-  // from loop() when no render is in flight, never twice in a session.
-  bool hardcoverRatingDue = false;
-  bool hardcoverRatingAsked = false;
-  void maybeAskHardcoverRating();
+  // EndOfBookActivity over the reader; false when it could not be allocated, and then
+  // plainEndOfBook has render() draw a line of text instead.
+  bool openEndOfBook();
+  bool plainEndOfBook = false;
+  // The same screen when a forward turn takes an unfinished book past the point where it counts
+  // as finished (READING_COMPLETED_PERCENT). True when it opened; once per book, as the stats
+  // store then has it as completed.
+  bool openBookFinished();
   // Set by onEnter for a "Sync Book" open; loop() runs the Sync action once.
   bool syncOnFirstPage = false;
   // Set by onEnter when Sync on Open applies to this open; loop() runs the pull
@@ -255,6 +259,9 @@ class EpubReaderActivity final : public Activity {
   static constexpr int MAX_FOOTNOTE_DEPTH = 3;
   SavedPosition savedPositions[MAX_FOOTNOTE_DEPTH] = {};
   int footnoteDepth = 0;
+  // Where the reader was before the last jump (JumpReturn.h). Footnotes and links keep
+  // their own stack above, which Back unwinds first.
+  JumpReturn jumpReturn;
 
   // Per-spine estimated page counts, built once on onEnter from cached section files.
   // Uncached spines are estimated via pages-per-byte from known spines.
@@ -441,6 +448,25 @@ class EpubReaderActivity final : public Activity {
   // Footnote navigation
   void navigateToHref(const std::string& href, bool savePosition = false);
   void restoreSavedPosition();
+
+  // Back to the page before a jump. Call noteJump() while the page being left is still
+  // loaded; `offer` puts up the return hint and gives Back to it (JumpReturn::noteJump).
+  // Takes the RenderLock.
+  void noteJump(bool offer);
+  // Caller holds the RenderLock.
+  JumpReturn::Place currentPlace() const;
+  void returnToLastPlace();
+  // Whether Back, or a tap on the hint strip, returns to an earlier page rather than running
+  // its reader action; returnFromHint() is that return.
+  bool hasReturnHint() const { return footnoteDepth > 0 || jumpReturn.offersReturn(); }
+  void returnFromHint();
+  // The hint's other choice: takes it down and gives Back and Confirm their own actions again.
+  // The earlier page stays reachable through Return to Last Place.
+  void stayFromHint();
+  // The "Return" and "Stay Here" buttons over the status bar: side by side, or
+  // labels over the Back and Confirm keys where those sit along the bottom edge.
+  Rect returnHintRect() const;
+  void drawReturnHint() const;
   // Footnotes entry point (reader action and reader menu): follows the page's only
   // footnote directly, otherwise highlights its markers for the reader to step
   // through, falling back to the list when not every reference could be located.

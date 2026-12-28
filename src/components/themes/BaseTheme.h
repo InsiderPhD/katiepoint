@@ -133,6 +133,7 @@ enum UIIcon {
   Orbit,
   Hourglass,
   BookA,
+  Bookmark,
   None,  // Render nothing — the row reserves icon space but draws blank.
 };
 
@@ -359,13 +360,16 @@ class BaseTheme {
   // pageIndicatorOverride: what to print in the page-counter strip instead of
   // this list's own "page of pages" (see drawPageIndicatorText). nullptr = the
   // computed count, "" = draw nothing there.
+  // trailingWidth: space kept clear at the right end of every row for controls the caller draws
+  // there; the selection and the scroll bar stay where they are. Not for lists with values.
   virtual void drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
                         const std::function<std::string(int index)>& rowTitle,
                         const std::function<std::string(int index)>& rowSubtitle = nullptr,
                         const std::function<UIIcon(int index)>& rowIcon = nullptr,
                         const std::function<std::string(int index)>& rowValue = nullptr, bool highlightValue = false,
                         const std::function<bool(int index)>& rowDimmed = nullptr,
-                        const char* pageIndicatorOverride = nullptr, bool largeText = false) const;
+                        const char* pageIndicatorOverride = nullptr, bool largeText = false,
+                        int trailingWidth = 0) const;
   // powerButtonHintLabel: when non-null, the caller also draws the side Power-button hint with this
   // label (e.g. "Sort"). On the X3 that hint box sits in the top-right corner where the battery
   // renders, so the theme shifts the battery clear of the box (sized to this label). Null = no hint.

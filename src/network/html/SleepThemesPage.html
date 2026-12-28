@@ -49,15 +49,6 @@
         margin: 15px 0;
         box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
       }
-      .nav-links { margin: 20px 0; display: flex; gap: 10px; flex-wrap: wrap; }
-      .nav-links a {
-        padding: 10px 20px;
-        color: var(--font-color);
-        text-decoration: none;
-        border-radius: 4px;
-      }
-      .nav-links a.active { background-color: var(--accent-color); color: white; }
-      .nav-links a:not(.active):hover { background-color: var(--accent-hover-color); color: white; }
       .btn {
         padding: 6px 16px;
         border: none;
@@ -93,19 +84,13 @@
       #themes .btn { margin-left: 6px; }
       .btn.danger { background: var(--danger-color); }
       .tag { font-size: 0.8em; color: var(--label-color); margin-left: 8px; }
+      /* Last: tools/sync-compiler.sh of the themes repo loads this page without resolving includes. */
+      <!--#include file="shared/NavLinks.css.inc" -->
     </style>
   </head>
   <body>
+    <!--#include file="shared/NavLinks.html.inc" -->
     <h1>Sleep Themes</h1>
-    <div class="nav-links">
-      <a href="/">Home</a>
-      <a href="/files">File Manager</a>
-      <a href="/fonts">Fonts</a>
-      <a href="/sleep-themes" class="active">Sleep Themes</a>
-      <a href="/bookfusion">BookFusion</a>
-      <a href="/settings">Settings</a>
-      <a href="/plugins">Plugins</a>
-    </div>
 
     <div class="card">
       <h2>Install a theme</h2>
@@ -175,7 +160,7 @@
           <li><code>data-var="book.cover"</code> on an <code>&lt;img&gt;</code> or <code>&lt;div&gt;</code> - the open
             book's cover. <code>object-fit: contain</code> shows all of it, <code>cover</code> zooms it to fill the box
             and crops the overflow, anything else stretches it. <code>recent.2.cover</code> is a recent
-            book's; <code>sleep.image</code> is a random image from <code>/sleep</code> (or <code>/sleep.bmp</code>).</li>
+            book's, <code>tbr.1.cover</code> the next book's on your To Be Read list; <code>sleep.image</code> is a random image from <code>/sleep</code> (or <code>/sleep.bmp</code>).</li>
           <li><code>data-filter="grey"</code> on an image - drawn in the screen's four greys (keep live text off it);
             otherwise it becomes black and white: <code>dither</code> (default), <code>lighter</code>,
             <code>darker</code>, <code>bw</code> (hard black and white) or <code>invert</code>. Rotated images and
@@ -1319,7 +1304,7 @@
           stringBytes += b.length;
           return offsetOf.get(s);
         }
-        // Covers keep their template too: it says which book (book.cover, recent.N.cover).
+        // Covers keep their template too: it says which book (book.cover, recent.N.cover, tbr.N.cover).
         const elements = [];
         for (const it of live) {
           if (it.fit) elements.push({ box: it.fit, it });

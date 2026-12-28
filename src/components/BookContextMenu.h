@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include "TbrStore.h"
+
 class GfxRenderer;
 class MappedInputManager;
 class ButtonNavigator;
@@ -34,8 +36,9 @@ class BookContextMenu {
     SyncBook = 10,   // EPUB with a sync account only; host calls SyncBookLauncher::start
     Hardcover = 11,  // Dev Mode, EPUB, Hardcover token set: host opens HardcoverBookActivity
     Debug = 12,      // Dev Mode: opens the second page of the popup; never reaches the host
+    Tbr = 13,        // toggles: label reads Add to / Remove from TBR; host calls TbrStore::toggle
   };
-  static constexpr int OPTIONS_COUNT = 13;
+  static constexpr int OPTIONS_COUNT = 14;
   static constexpr uint32_t DEFAULT_HOLD_MS = 700;
 
   bool isOpen() const { return showing_; }
@@ -88,9 +91,6 @@ class BookContextMenu {
 
   int selectedIndex_ = 0;
 #if FREEINK_CAP_TOUCH
-  // Option rows share one height so handleInput can map a tap y to a row.
-  // Must match render()'s row pitch.
-  static constexpr int OPTION_ROW_H = 34;
   // Popup rect + option-block top cached by render() so handleInput() can
   // hit-test screen taps: a tap outside the popup dismisses the menu; a tap on
   // an unselected option row moves the highlight (two-tap); a tap on the
@@ -103,6 +103,7 @@ class BookContextMenu {
   mutable int popupW_ = 0;
   mutable int popupH_ = 0;
   mutable int optionsTopY_ = 0;
+  mutable int optionRowH_ = 34;
   mutable bool popupRectValid_ = false;
 #endif
   std::string path_;
@@ -110,8 +111,9 @@ class BookContextMenu {
   std::string author_;
   std::string tags_;
   int progressPercent_ = -1;
-  bool syncable_ = false;   // SyncBookLauncher::canSync, sampled when the menu opens
-  bool hardcover_ = false;  // Dev Mode + token + EPUB, sampled when the menu opens
+  bool syncable_ = false;                             // SyncBookLauncher::canSync, sampled when the menu opens
+  TbrStore::State tbr_ = TbrStore::State::NotListed;  // sampled when the menu opens
+  bool hardcover_ = false;                            // Dev Mode + token + EPUB, sampled when the menu opens
   // The Debug page (Reset Progress, Rename, Delete Book Cache, Regenerate Cover) is
   // up; Back returns to the main page instead of dismissing.
   bool debugPage_ = false;

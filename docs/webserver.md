@@ -118,13 +118,17 @@ The home page displays:
 Navigation links:
 
 - **Home** - Returns to the status page
-- **File Manager** - Access file management features
+- **Files** - Access file management features
+- **To Be Read** - Pick and order the books on your To Be Read list
+- **Fonts**, **Sleep Themes**, **Plugins** - Install and remove them
+- **BookFusion** - Your BookFusion library
+- **Settings** - The device's settings, sync accounts and WiFi networks
 
 <img src="./images/wifi/webserver_homepage.png" width="600">
 
 ### File Manager
 
-Click **File Manager** to access file management features.
+Click **Files** to access file management features.
 
 #### Browsing Files
 
@@ -178,6 +182,12 @@ This is useful for organizing your library by genre, author, series or file type
 1. Click the **✏️** (pencil) icon next to any file
 2. Enter a file name (must not contain characters \" * : < > ? / \\ | and must not be . or ..)
 3. Click **Rename** to permanently rename the file
+
+---
+
+### To Be Read
+
+Type a title or author to search the books on the card and press **Add**. Drag a book by its handle, or use its arrows, to change the order. Every change is saved at once.
 
 ---
 

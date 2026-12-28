@@ -23,9 +23,10 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
                                                const int bookProgressPercent, const uint8_t currentOrientation,
                                                const bool hasFootnotes, const ProgressAutoSync::Provider syncProvider,
                                                const uint32_t timeLeftChapterSeconds,
-                                               const uint32_t timeLeftBookSeconds, const bool hasPageList)
+                                               const uint32_t timeLeftBookSeconds, const bool hasPageList,
+                                               const bool hasReturnPlace)
     : Activity("EpubReaderMenu", renderer, mappedInput),
-      menuItems(buildMenuItems(hasFootnotes, syncProvider, hasPageList)),
+      menuItems(buildMenuItems(hasFootnotes, syncProvider, hasPageList, hasReturnPlace)),
       title(title),
       pendingOrientation(currentOrientation),
       pendingButtonHints(SETTINGS.showButtonHints),
@@ -40,7 +41,7 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
       syncProvider(syncProvider) {}
 
 std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuItems(
-    bool hasFootnotes, ProgressAutoSync::Provider syncProvider, bool hasPageList) {
+    bool hasFootnotes, ProgressAutoSync::Provider syncProvider, bool hasPageList, bool hasReturnPlace) {
   std::vector<MenuItem> items;
   items.reserve(ReaderMenuVisibility::kRowCount);
 
@@ -84,6 +85,10 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuI
     add(MenuAction::GO_TO_PAGE, StrId::STR_GO_TO_PAGE);
   }
   add(MenuAction::SEARCH, StrId::STR_SEARCH_BOOK);
+  // Only once something has jumped away from a page this session (JumpReturn).
+  if (hasReturnPlace) {
+    add(MenuAction::RETURN_TO_PLACE, StrId::STR_RETURN_TO_PLACE);
+  }
   add(MenuAction::BOOKMARKS, StrId::STR_BOOKMARKS);
   add(MenuAction::ADD_BOOKMARK, StrId::STR_CREATE_BOOKMARK);
   add(MenuAction::SAVE_CLIPPING, StrId::STR_SAVE_CLIPPING);

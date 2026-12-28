@@ -22,6 +22,7 @@
 #include "LibraryScan.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#include "TbrStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookFinished.h"
@@ -242,6 +243,8 @@ void FileBrowserActivity::rebuildFilesList() {
 
   const auto& recents = RECENT_BOOKS.getBooks();
 
+  const std::vector<std::string> tbr = currentSort == SortMode::Tbr ? TbrStore::paths() : std::vector<std::string>{};
+
   std::vector<SortEntry> entries;
   entries.reserve(fileEntries.size());
   for (size_t i = 0; i < fileEntries.size(); i++) {
@@ -253,6 +256,9 @@ void FileBrowserActivity::rebuildFilesList() {
     e.progressPercent = -1;
     e.lastOpenedRank = LAST_OPENED_NEVER;
     const std::string fullPath = baseWithSlash + fileEntries[i];
+    if (const auto it = std::find(tbr.begin(), tbr.end(), fullPath); it != tbr.end()) {
+      e.tbrRank = static_cast<uint16_t>(it - tbr.begin());
+    }
     for (size_t r = 0; r < recents.size(); r++) {
       if (recents[r].path == fullPath) {
         e.progressPercent = recents[r].progressPercent;
@@ -508,6 +514,9 @@ void FileBrowserActivity::loop() {
         RECENT_BOOKS.updateProgress(path, -1);
         RECENT_BOOKS.saveToFile();
         reload();
+      } else if (opt == UITheme::BOOK_OPT_TBR) {
+        TbrStore::toggle(path, title, author);
+        reload();  // the TBR sort changes
       } else if (opt == UITheme::BOOK_OPT_PIN) {
         RECENT_BOOKS.togglePin(path);
         reload();
@@ -939,6 +948,7 @@ void FileBrowserActivity::confirmDeleteFile(const std::string& path, const std::
                            // Library indexes would keep listing the book.
                            if (isBookEntry(path)) LibraryScan::invalidateIndex();
                            RECENT_BOOKS.removeBook(path);
+                           TbrStore::remove(path);
                            RECENT_BOOKS.saveToFile();
                            loadFiles();
                            if (selectorIndex >= files.size()) selectorIndex = files.empty() ? 0 : files.size() - 1;
@@ -988,6 +998,7 @@ void FileBrowserActivity::openBookOptions(const bool awaitRelease) {
   }
   bookOptionsHasClippings =
       FsHelpers::hasEpubExtension(bookOptionsPath) && ClippingStore::hasForFilePath(bookOptionsPath, "epub");
+  if (!bookOptionsFileOnly) bookOptionsTbr = TbrStore::stateOf(bookOptionsPath);
   bookOptionsSyncable = !bookOptionsFileOnly && SyncBookLauncher::canSync(bookOptionsPath);
   requestUpdate();
 }
@@ -1171,10 +1182,10 @@ void FileBrowserActivity::render(RenderLock&&) {
     const auto lastSlash = bookOptionsPath.rfind('/');
     const std::string folder =
         (lastSlash != std::string::npos) ? bookOptionsPath.substr(0, lastSlash) : bookOptionsPath;
-    const auto layout =
-        UITheme::drawBookOptionsPopup(renderer, bookOptionsTitle.c_str(), bookOptionsAuthor.c_str(), folder.c_str(),
-                                      bookOptionsProgress, bookOptionsIndex, bookOptionsHasClippings,
-                                      RECENT_BOOKS.isPinned(bookOptionsPath), bookOptionsFileOnly, bookOptionsSyncable);
+    const auto layout = UITheme::drawBookOptionsPopup(renderer, bookOptionsTitle.c_str(), bookOptionsAuthor.c_str(),
+                                                      folder.c_str(), bookOptionsProgress, bookOptionsIndex,
+                                                      bookOptionsHasClippings, RECENT_BOOKS.isPinned(bookOptionsPath),
+                                                      bookOptionsFileOnly, bookOptionsSyncable, bookOptionsTbr);
     bookOptionsPopupX = layout.popup.x;
     bookOptionsPopupY = layout.popup.y;
     bookOptionsPopupW = layout.popup.width;

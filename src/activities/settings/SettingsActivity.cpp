@@ -74,6 +74,7 @@ constexpr KeySection KEY_SECTIONS[] = {
     {"seamlessSleepScreen", DeviceSection::Sleep},
     {"gray16SleepCover", DeviceSection::Sleep},
     {"sleepFullRefresh", DeviceSection::Sleep},
+    {"prepareWhileCharging", DeviceSection::Sleep},
     {"sleepTimeout", DeviceSection::Sleep},
     {"frontButtonFollowOrientation", DeviceSection::Controls},
     {"yoloSelection", DeviceSection::Controls},

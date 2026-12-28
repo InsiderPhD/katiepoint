@@ -1671,6 +1671,10 @@ BookMetadataCache::TocEntry Epub::getTocItem(const int tocIndex) const {
   return tocEntryMemo_;
 }
 
+bool Epub::readTocLevels(uint8_t* const out) const {
+  return bookMetadataCache && bookMetadataCache->isLoaded() && bookMetadataCache->readTocLevels(out);
+}
+
 int Epub::getTocItemsCount() const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) {
     return 0;

@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CrossPoint Reader - To Be Read</title>
+    <style>
+      :root {
+        --font-color: #333;
+        --bg: #f5f5f5;
+        --title-color: #2c3e50;
+        --card-bg: #FFF;
+        --label-color: #7f8c8d;
+        --border-color: #eee;
+        --accent-color: rgb(110, 154, 130);
+        --accent-hover-color: #5a8c73;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --font-color: #f5f5f5;
+          --bg: #333;
+          --title-color: #ecf0f1;
+          --card-bg: #444;
+          --label-color: #bdc3c7;
+          --border-color: #555;
+          color-scheme: dark;
+        }
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          Oxygen, Ubuntu, sans-serif;
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 20px;
+        background-color: var(--bg);
+        color: var(--font-color);
+      }
+      h1 {
+        color: var(--title-color);
+        border-bottom: 2px solid var(--accent-color);
+        padding-bottom: 10px;
+      }
+      h2 {
+        color: var(--title-color);
+        margin-top: 0;
+      }
+      .card {
+        background: var(--card-bg);
+        border-radius: 8px;
+        padding: 20px;
+        margin: 15px 0;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+      }
+      <!--#include file="shared/NavLinks.css.inc" -->
+      @media (max-width: 600px) {
+        body { padding: 10px; }
+        .card { padding: 12px; }
+      }
+      h2 span { font-weight: normal; font-size: 0.7em; color: var(--label-color); }
+      ol, ul { list-style: none; margin: 0; padding: 0; }
+      li {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--border-color);
+        background: var(--card-bg);
+      }
+      li:last-child { border-bottom: none; }
+      li.dragging { opacity: 0.6; }
+      .book { flex: 1; min-width: 0; }
+      .title, .author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .title { font-weight: 600; color: var(--title-color); }
+      .author { font-size: 0.85em; color: var(--label-color); }
+      .grip {
+        width: 28px;
+        flex: none;
+        text-align: center;
+        color: var(--label-color);
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      button {
+        min-width: 40px;
+        height: 40px;
+        padding: 0 12px;
+        border: 1px solid var(--border-color);
+        border-radius: 4px;
+        background: var(--card-bg);
+        color: var(--font-color);
+        font-size: 1em;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.3; cursor: default; }
+      button.add { background: var(--accent-color); border-color: var(--accent-color); color: white; }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px;
+        margin-bottom: 8px;
+        border: 1px solid var(--border-color);
+        border-radius: 4px;
+        background: var(--card-bg);
+        color: var(--font-color);
+        font-size: 16px;
+      }
+      .note { color: var(--label-color); margin: 8px 0; }
+      #status { min-height: 1.3em; }
+      #status.error { color: #c0392b; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    </style>
+  </head>
+  <body>
+    <!--#include file="shared/NavLinks.html.inc" -->
+    <h1>📖 To Be Read</h1>
+
+    <div class="card">
+      <h2>Your list <span id="count"></span></h2>
+      <p class="note">Drag a book or use the arrows. Changes save as you make them.</p>
+      <ol id="list"></ol>
+      <p class="note" id="status" role="status">Loading...</p>
+    </div>
+
+    <div class="card">
+      <h2>Add a book</h2>
+      <label class="sr" for="search">Search your books</label>
+      <input type="search" id="search" placeholder="Search your books" autocomplete="off" disabled>
+      <ul id="results"></ul>
+      <p class="note" id="resultsNote">Loading your books...</p>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const SHOWN = 50;
+      let max = 50;
+      let books = [];
+      let library = [];
+      let dragging = false;
+
+      function status(text, error) {
+        $("status").textContent = text;
+        $("status").className = error ? "note error" : "note";
+      }
+
+      async function request(url, options) {
+        const response = await fetch(url, options);
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data) throw new Error((data && data.error) || "the reader did not answer");
+        return data;
+      }
+
+      // One save at a time; changes made meanwhile go out together in the next one.
+      let saving = false;
+      let dirty = false;
+      async function save() {
+        dirty = true;
+        if (saving) return;
+        saving = true;
+        try {
+          while (dirty) {
+            dirty = false;
+            status("Saving...");
+            const data = await request("/api/tbr", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ paths: books.map((b) => b.path) }),
+            });
+            if (!dirty && !dragging) {
+              books = data.books;
+              render();
+            }
+          }
+          status("Saved");
+        } catch (e) {
+          dirty = false;
+          await load();
+          status("Not saved: " + e.message, true);
+        } finally {
+          saving = false;
+        }
+      }
+
+      function changed() {
+        render();
+        save();
+      }
+
+      function button(label, text, onClick, disabled) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = text;
+        b.setAttribute("aria-label", label);
+        b.disabled = !!disabled;
+        b.onclick = onClick;
+        return b;
+      }
+
+      function describe(book) {
+        const box = document.createElement("div");
+        box.className = "book";
+        for (const [name, text] of [["title", book.title], ["author", book.finished ? [book.author, "Read"].filter(Boolean).join(" · ") : book.author]]) {
+          const line = document.createElement("div");
+          line.className = name;
+          line.textContent = text || "";
+          box.append(line);
+        }
+        return box;
+      }
+
+      function move(from, to) {
+        if (to < 0 || to >= books.length || from === to) return;
+        books.splice(to, 0, books.splice(from, 1)[0]);
+        changed();
+      }
+
+      // Listens on the window: moving the row in the page ends any pointer capture it holds.
+      function startDrag(event, li, from) {
+        event.preventDefault();
+        const list = $("list");
+        const stop = new AbortController();
+        li.classList.add("dragging");
+        dragging = true;
+        const onMove = (e) => {
+          if (e.pointerId !== event.pointerId) return;
+          const over = [...list.children].find((other) => {
+            const r = other.getBoundingClientRect();
+            return other !== li && e.clientY > r.top && e.clientY < r.bottom;
+          });
+          if (!over) return;
+          const r = over.getBoundingClientRect();
+          list.insertBefore(li, e.clientY < r.top + r.height / 2 ? over : over.nextSibling);
+        };
+        const onEnd = (e) => {
+          if (e.pointerId !== event.pointerId) return;
+          stop.abort();
+          li.classList.remove("dragging");
+          dragging = false;
+          const to = [...list.children].indexOf(li);
+          if (e.type === "pointerup" && to !== from) move(from, to);
+          else render();
+        };
+        addEventListener("pointermove", onMove, { signal: stop.signal });
+        addEventListener("pointerup", onEnd, { signal: stop.signal });
+        addEventListener("pointercancel", onEnd, { signal: stop.signal });
+      }
+
+      function render() {
+        $("count").textContent = books.length + " of " + max;
+        $("list").replaceChildren(...books.map((book, i) => {
+          const li = document.createElement("li");
+          const grip = document.createElement("span");
+          grip.className = "grip";
+          grip.textContent = "☰";
+          grip.setAttribute("aria-hidden", "true");
+          grip.onpointerdown = (e) => startDrag(e, li, i);
+          li.append(
+            grip, describe(book),
+            button("Move " + book.title + " up", "▲", () => move(i, i - 1), i === 0),
+            button("Move " + book.title + " down", "▼", () => move(i, i + 1), i === books.length - 1),
+            button("Remove " + book.title, "✕", () => { books.splice(i, 1); changed(); }));
+          return li;
+        }));
+        renderResults();
+      }
+
+      function renderResults() {
+        if ($("search").disabled) return;
+        const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+        const listed = new Set(books.map((b) => b.path));
+        const found = library.filter((b) => !listed.has(b.path) && words.every((w) => b.key.includes(w)));
+        const full = books.length >= max;
+        $("results").replaceChildren(...found.slice(0, SHOWN).map((book) => {
+          const li = document.createElement("li");
+          const add = button("Add " + book.title, "Add", () => { books.push(book); changed(); }, full);
+          add.className = "add";
+          li.append(describe(book), add);
+          return li;
+        }));
+        $("resultsNote").textContent = full ? "The list is full."
+          : found.length > SHOWN ? "Showing " + SHOWN + " of " + found.length + " books. Search to find the rest."
+          : found.length ? "" : words.length ? "No books found." : "No more books to add.";
+      }
+
+      async function load() {
+        const data = await request("/api/tbr");
+        max = data.max;
+        books = data.books;
+        render();
+        status(books.length ? "" : "Nothing here yet. Add a book below.");
+      }
+
+      $("search").oninput = renderResults;
+      (async () => {
+        try {
+          await load();
+        } catch (e) {
+          status("Could not load the list: " + e.message, true);
+          return;
+        }
+        try {
+          library = await request("/api/tbr/library");
+          for (const b of library) b.key = (b.title + " " + (b.author || "")).toLowerCase();
+          library.sort((a, b) => a.title.localeCompare(b.title));
+          $("search").disabled = false;
+          renderResults();
+        } catch (e) {
+          $("resultsNote").textContent = "Could not load your books: " + e.message;
+        }
+      })();
+    </script>
+  </body>
+</html>

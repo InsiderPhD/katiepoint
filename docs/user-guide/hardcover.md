@@ -41,7 +41,15 @@ Hardcover marks a book **Read** when KatiePoint records it as finished, at 95% o
 
 ## Rating a book you finished
 
-When you page past the end of a book, KatiePoint asks you to rate it: 5 stars down to 1, or **Not now**. The rating goes to Hardcover with the next push, so it is fine to answer with no Wi-Fi; it waits on the card until the device is next online. Not now means it will not ask again for that book. To rate later, or change a rating, open the book's context menu → Hardcover → **Rate** (the Hardcover entry in that menu needs Dev Mode on, under Settings → System).
+The screen after a book's last page has a **Rate this book on Hardcover** row: 5 stars down to 1, or **Not now**. The rating goes to Hardcover with the next push, so it is fine to answer with no Wi-Fi; it waits on the card until the device is next online. To rate later, or change a rating, open the last page's next screen again, or the book's context menu → Hardcover → **Rate** (the Hardcover entry in that menu needs Dev Mode on, under Settings → System).
+
+## Filling your To Be Read list
+
+**Home → Saved → To Be Read → Sync** reads your *Want to Read* shelf and adds the books that are on this card to the end of the list, newest first. A summary says how many were added, how many were already there, and how many are not on this card.
+
+- Books are matched by title and author, not ISBN, so any edition counts. A subtitle or a series tag such as "(Mill Stories, #3)" on one side does not matter; a different spelling of the title does.
+- It only adds. Taking a book off the list on the device leaves it on Hardcover, so the next Sync puts it back unless you change its shelf there.
+- Books you have finished on this device are not added.
 
 ## Reading offline
 
