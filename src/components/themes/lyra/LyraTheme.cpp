@@ -37,6 +37,7 @@
 #include "components/icons/hourglass32.h"
 #include "components/icons/image24.h"
 #include "components/icons/library.h"
+#include "components/icons/library24.h"
 #include "components/icons/monitor32.h"
 #include "components/icons/moon32.h"
 #include "components/icons/orbit32.h"
@@ -120,6 +121,8 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         return Files24Icon;
       case UIIcon::Search:
         return Search24Icon;
+      case UIIcon::Series:
+        return Library24Icon;
       default:
         return nullptr;
     }

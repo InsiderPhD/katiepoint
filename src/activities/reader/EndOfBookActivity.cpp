@@ -1,14 +1,18 @@
 #include "EndOfBookActivity.h"
 
 #include <Bitmap.h>
+#include <BookFusionTokenStore.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <HardcoverSyncClient.h>
 #include <HardcoverTokenStore.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
@@ -16,6 +20,7 @@
 #include "activities/ActivityManager.h"
 #include "activities/RenderLock.h"
 #include "activities/home/LibraryActivity.h"
+#include "activities/settings/BookFusionBrowserActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/HardcoverRatingPicker.h"
@@ -45,6 +50,8 @@ void EndOfBookActivity::onEnter() {
       number = std::move(own.number);
     }
   }
+  seriesName = seriesLine;
+  seriesNumber = number.empty() ? -1.0f : strtof(number.c_str(), nullptr);
   if (!seriesLine.empty() && !number.empty()) seriesLine += " #" + number;
 
   // The Library grid's thumbnail: most books have it already.
@@ -59,6 +66,7 @@ void EndOfBookActivity::onEnter() {
     addRow(Row::ReadNext);
     if (TbrStore::stateOf(next.path) == TbrStore::State::NotListed) addRow(Row::SaveNext);
   }
+  if (canFindNext()) addRow(Row::FindNext);
   if (auto upNext = TbrStore::upNext(epub->getPath(), 1); !upNext.empty()) tbrNext = std::move(upNext.front());
   // One row when the list and the series agree.
   if (!tbrNext.path.empty() && tbrNext.path != next.path) addRow(Row::ReadTbr);
@@ -69,6 +77,30 @@ void EndOfBookActivity::onEnter() {
   }
   addRow(Row::Home);
   requestUpdate();
+}
+
+// Offered when the card does not have the very next book: nothing after this one, or a gap (1, then
+// 3). On demand, because it takes WiFi and leaves the reader.
+bool EndOfBookActivity::canFindNext() const {
+  if (!BF_TOKEN_STORE.hasToken() || seriesName.empty() || seriesNumber < 0.0f) return false;
+  return next.path.empty() || strtof(next.number.c_str(), nullptr) > std::floor(seriesNumber) + 1.0f;
+}
+
+void EndOfBookActivity::findNext() {
+  // Heap: about 17 KB (a page of search results and the download URL) while the book is still
+  // open; it closes as soon as this screen is replaced.
+  auto browser = makeUniqueNoThrow<BookFusionBrowserActivity>(
+      renderer, mappedInput, BookFusionBrowserActivity::SeriesNext{epub->getPath(), seriesName, seriesNumber});
+  if (!browser) {
+    LOG_ERR("END", "OOM: BookFusion browser");
+    {
+      RenderLock lock(*this);
+      findFailed = true;
+    }
+    requestUpdate();
+    return;
+  }
+  activityManager.replaceActivity(std::move(browser));
 }
 
 void EndOfBookActivity::buildStats() {
@@ -89,6 +121,8 @@ std::string EndOfBookActivity::rowTitle(const int index) const {
       return tr(STR_READ_NEXT_IN_SERIES);
     case Row::SaveNext:
       return nextSaved ? tr(STR_ON_YOUR_TBR) : tr(STR_ADD_NEXT_TO_TBR);
+    case Row::FindNext:
+      return tr(STR_BF_FIND_NEXT);
     case Row::ReadTbr:
       return tr(STR_READ_NEXT_TBR);
     case Row::Rate:
@@ -104,6 +138,8 @@ std::string EndOfBookActivity::rowSubtitle(const int index) const {
     case Row::ReadNext:
     case Row::SaveNext:
       return next.number.empty() ? next.title : "#" + next.number + ": " + next.title;
+    case Row::FindNext:
+      return findFailed ? tr(STR_DICT_LOW_MEMORY) : seriesName;
     case Row::ReadTbr:
       return tbrNext.title;
     case Row::Rate:
@@ -150,6 +186,9 @@ void EndOfBookActivity::activateSelected() {
       return;
     case Row::SaveNext:
       toggleSaveNext();
+      return;
+    case Row::FindNext:
+      findNext();
       return;
     case Row::ReadTbr:
       activityManager.goToReader(tbrNext.path);

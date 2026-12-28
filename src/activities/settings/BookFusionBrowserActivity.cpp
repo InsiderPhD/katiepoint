@@ -4,9 +4,11 @@
 #include <Epub.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <HardcoverTitleMatch.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
 
 #include <algorithm>
 #include <cctype>
@@ -16,7 +18,10 @@
 
 #include "BookFusionTokenStore.h"
 #include "CrossPointSettings.h"
+#include "CrossPointState.h"
 #include "MappedInputManager.h"
+#include "SilentRestart.h"
+#include "activities/ActivityManager.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/reader/TlsFramebufferBorrow.h"
 #include "activities/util/KeyboardEntryActivity.h"
@@ -45,13 +50,14 @@ constexpr Category CATEGORIES[] = {
 constexpr int CATEGORY_PLAN_TO_READ = 2;
 constexpr int NUM_CATEGORIES = sizeof(CATEGORIES) / sizeof(CATEGORIES[0]);
 
-// Unified category-menu layout: [Search, categories..., shelves...]. Search sits
+// Unified category-menu layout: [Search, categories..., Series, shelves...]. Search sits
 // at the top because it's the only row that isn't a fixed list — everything
 // below it is browsable by paging, this one needs typing, so it gets the
 // landing position.
 constexpr int MENU_SEARCH_INDEX = 0;
 constexpr int MENU_CATEGORY_BASE = MENU_SEARCH_INDEX + 1;
-constexpr int MENU_SHELF_BASE = MENU_CATEGORY_BASE + NUM_CATEGORIES;
+constexpr int MENU_SERIES_INDEX = MENU_CATEGORY_BASE + NUM_CATEGORIES;
+constexpr int MENU_SHELF_BASE = MENU_SERIES_INDEX + 1;
 
 // "All Books" — no list filter, default sort. A free-text search runs against
 // this category so the query is the only filter, matching the plugin, which
@@ -67,6 +73,22 @@ constexpr size_t MAX_SEARCH_QUERY_LEN = 63;
 // (BaseTheme::pageIndicatorRect): drawList reserves it out of the rect it is
 // handed and paints the count, so neither render() nor the page maths in
 // loop() reserves anything of its own for it.
+
+// Series names as EPUB files and BookFusion write them: "The Expanse" and "Expanse" are one.
+void seriesKey(const char* name, char* out, const size_t outLen) {
+  if (strncasecmp(name, "the ", 4) == 0) name += 4;
+  hardcover::titleKey(name, out, outLen, /*cutAtSubtitle=*/false);
+}
+
+// These lists page on the server, so their counter is worded here: the exact count when the
+// Total-Count header came with it, else a "+" for more to come.
+void pageLabel(char* out, const size_t outLen, const int page, const int perPage, const int total, const bool more) {
+  if (total > 0) {
+    snprintf(out, outLen, "%d / %d", page, (total + perPage - 1) / perPage);
+  } else {
+    snprintf(out, outLen, more ? "%d / %d+" : "%d / %d", page, page);
+  }
+}
 
 }  // namespace
 
@@ -85,9 +107,9 @@ void BookFusionBrowserActivity::onEnter() {
   // the user doesn't have to enter a category and back out to make shelves
   // appear. The wait is absorbed into the initial "Loading..." screen
   // they'd see anyway when picking any category.
-  pendingWifiAction = WIFI_FOR_MENU;
+  pendingWifiAction = fromReader() ? WIFI_FOR_NEXT : WIFI_FOR_MENU;
   if (WiFi.status() == WL_CONNECTED) {
-    loadShelvesAndShowMenu();
+    onWifiSelectionComplete(true);
     return;
   }
 
@@ -109,7 +131,12 @@ void BookFusionBrowserActivity::handleCategorySelection() {
   // Picking any category or shelf drops the previous search: the two are
   // alternative entry points, not filters that stack. searchQuery itself is
   // kept so re-opening Search still prefills the last term.
-  if (selectedCategory < MENU_SHELF_BASE) {
+  currentSeries = BookFusionSeries{};
+  if (selectedCategory == MENU_SERIES_INDEX) {
+    openSeriesList();
+    return;
+  }
+  if (selectedCategory < MENU_SERIES_INDEX) {
     currentCategory = selectedCategory - MENU_CATEGORY_BASE;
     currentBookshelfId = 0;
     currentBookshelfName[0] = '\0';
@@ -149,6 +176,7 @@ void BookFusionBrowserActivity::promptForSearch() {
                            // A search is a whole-library query: drop any shelf filter and browse
                            // the unfiltered "All Books" list so the term is the only filter.
                            currentCategory = CATEGORY_ALL_BOOKS;
+                           currentSeries = BookFusionSeries{};
                            currentBookshelfId = 0;
                            currentBookshelfName[0] = '\0';
                            searchActive = true;
@@ -173,24 +201,183 @@ void BookFusionBrowserActivity::beginBrowse() {
                          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
 }
 
+void BookFusionBrowserActivity::openSeriesList() {
+  if (WiFi.status() == WL_CONNECTED) {
+    loadSeriesPage(1);
+    return;
+  }
+  pendingWifiAction = WIFI_FOR_SERIES;
+  state = WIFI_SELECTION;
+  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
+                         [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
+}
+
+void BookFusionBrowserActivity::loadSeriesPage(const int page) {
+  {
+    RenderLock lock(*this);
+    state = LOADING;
+    selectedSeries = 0;
+  }
+  requestUpdate(true);
+
+  auto err = BookFusionSyncClient::NETWORK_ERROR;
+  {
+    // As in fetchPage(): "Loading..." stays up, nothing renders during the call.
+    TlsFramebufferBorrow borrow(renderer);
+    err = BookFusionSyncClient::searchSeries(page, seriesPage);
+  }
+  {
+    RenderLock lock(*this);
+    if (err != BookFusionSyncClient::OK || seriesPage.count == 0) {
+      state = ERROR;
+      strlcpy(errorMsg, err != BookFusionSyncClient::OK ? BookFusionSyncClient::errorString(err) : tr(STR_BF_NO_SERIES),
+              sizeof(errorMsg));
+    } else {
+      state = SERIES_LIST;
+      seriesPageNumber = page;
+    }
+  }
+  requestUpdate();
+}
+
+void BookFusionBrowserActivity::findSeriesNext() {
+  {
+    RenderLock lock(*this);
+    state = LOADING;
+  }
+  requestUpdate(true);
+
+  const auto fail = [this](const char* message) {
+    {
+      RenderLock lock(*this);
+      state = ERROR;
+      if (message != errorMsg) strlcpy(errorMsg, message, sizeof(errorMsg));
+    }
+    requestUpdate();
+  };
+
+  // The series, by name: the file does not carry BookFusion's id for it.
+  auto err = BookFusionSyncClient::NETWORK_ERROR;
+  {
+    TlsFramebufferBorrow borrow(renderer);
+    err = BookFusionSyncClient::searchSeries(1, seriesPage, finishedBook.series.c_str());
+  }
+  if (err != BookFusionSyncClient::OK) {
+    fail(BookFusionSyncClient::errorString(err));
+    return;
+  }
+  char wanted[96];
+  char key[96];
+  seriesKey(finishedBook.series.c_str(), wanted, sizeof(wanted));
+  currentSeries = BookFusionSeries{};
+  for (int i = 0; i < seriesPage.count && currentSeries.id == 0; i++) {
+    seriesKey(seriesPage.series[i].title, key, sizeof(key));
+    if (wanted[0] != '\0' && strcmp(key, wanted) == 0) currentSeries = seriesPage.series[i];
+  }
+  if (currentSeries.id == 0) {
+    LOG_INF("BFB", "No BookFusion series called \"%s\"", finishedBook.series.c_str());
+    fail(tr(STR_BF_NO_NEXT));
+    return;
+  }
+  currentCategory = CATEGORY_ALL_BOOKS;  // no list filter on top of the series
+
+  // The lowest number after this book's that can be read here and has not been. The server does
+  // not sort by number, so every page is looked at; the bound is far past any real series.
+  constexpr int MAX_PAGES = 20;
+  uint32_t nextId = 0;
+  float nextNumber = 0.0f;
+  int nextPage = 0;
+  int page = 1;
+  for (;; page++) {
+    esp_task_wdt_reset();
+    if (!fetchPage(page)) {
+      fail(errorMsg);
+      return;
+    }
+    for (int i = 0; i < searchResult.count; i++) {
+      const BookFusionBook& book = searchResult.books[i];
+      if (book.seriesIndex <= finishedBook.number || (nextId != 0 && book.seriesIndex >= nextNumber)) continue;
+      if (!BookFusionDownload::formatIsSupported(book)) continue;
+      bool present = false;
+      const std::string path = BookFusionDownload::localFilename(book, present);
+      if (BookFinished::isFinished(BookFusionDownload::readerPath(path))) continue;
+      nextId = book.id;
+      nextNumber = book.seriesIndex;
+      nextPage = page;
+    }
+    if (!searchResult.hasMore || searchResult.count == 0 || page >= MAX_PAGES) break;
+  }
+  if (nextId == 0) {
+    fail(tr(STR_BF_NO_NEXT));
+    return;
+  }
+  if (nextPage != page && !fetchPage(nextPage)) {
+    fail(errorMsg);
+    return;
+  }
+  {
+    RenderLock lock(*this);
+    state = BROWSING;
+    currentPage = nextPage;
+    selectedIndex = 0;
+    for (int i = 0; i < searchResult.count; i++) {
+      if (searchResult.books[i].id == nextId) selectedIndex = i;
+    }
+  }
+  requestUpdate();
+}
+
+void BookFusionBrowserActivity::openBook(const std::string& path) {
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    restarting = true;
+    if (APP_STATE.openEpubPath != path) {
+      APP_STATE.openEpubPath = path;
+      APP_STATE.saveToFile();
+    }
+    BookFusionSyncClient::closeConnection();
+    WiFi.disconnect(false);
+    delay(30);
+    silentRestartToReader();
+  }
+  activityManager.goToReader(path);  // WiFi never came up, or the restart gave way to sleep
+}
+
 void BookFusionBrowserActivity::onExit() {
   Activity::onExit();
+  if (fromReader() && !restarting && WiFi.getMode() != WIFI_MODE_NULL) {
+    // Home by the held Back key. Opened from the File Transfer menu, that screen does this.
+    WiFi.disconnect(false);
+    delay(30);
+    silentRestart();
+  }
   WiFi.mode(WIFI_OFF);
 }
 
 void BookFusionBrowserActivity::onWifiSelectionComplete(bool success) {
+  if (!success && fromReader()) {
+    openBook(finishedBook.bookPath);
+    return;
+  }
   if (!success) {
     state = ERROR;
     strlcpy(errorMsg, tr(STR_WIFI_CONN_FAILED), sizeof(errorMsg));
     requestUpdate();
     return;
   }
-  if (pendingWifiAction == WIFI_FOR_MENU) {
-    loadShelvesAndShowMenu();
-    return;
+  switch (pendingWifiAction) {
+    case WIFI_FOR_MENU:
+      loadShelvesAndShowMenu();
+      return;
+    case WIFI_FOR_PAGE:
+      loadPage(1);
+      return;
+    case WIFI_FOR_SERIES:
+      loadSeriesPage(1);
+      return;
+    case WIFI_FOR_NEXT:
+      findSeriesNext();
+      return;
   }
-  currentPage = 1;
-  loadPage(1);
 }
 
 void BookFusionBrowserActivity::loadShelvesAndShowMenu() {
@@ -261,7 +448,8 @@ bool BookFusionBrowserActivity::fetchPage(const int page) {
     // Borrow the framebuffer for the TLS session. "Loading…" is already
     // on screen; nothing renders during the call.
     TlsFramebufferBorrow borrow(renderer);
-    err = BookFusionSyncClient::searchBooks(page, searchResult, listParam, sortParam, currentBookshelfId, queryParam);
+    err = BookFusionSyncClient::searchBooks(page, searchResult, listParam, sortParam, currentBookshelfId, queryParam,
+                                            currentSeries.id != 0 ? &currentSeries : nullptr);
   }
 
   if (err != BookFusionSyncClient::OK) {
@@ -269,6 +457,12 @@ bool BookFusionBrowserActivity::fetchPage(const int page) {
     return false;
   }
 
+  if (currentSeries.id != 0) {
+    // By number within the page: the server has no such order. Books without one go last.
+    const auto place = [](const BookFusionBook& book) { return book.seriesIndex < 0.0f ? 1e9f : book.seriesIndex; };
+    std::sort(searchResult.books, searchResult.books + searchResult.count,
+              [&](const BookFusionBook& a, const BookFusionBook& b) { return place(a) < place(b); });
+  }
   for (int i = 0; i < searchResult.count; ++i) {
     BookFusionDownload::localFilename(searchResult.books[i], downloadedFlags[i]);
   }
@@ -306,14 +500,54 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   }
 
   // Not for a copy downloaded again: that book may have been taken off the list on purpose.
-  tbrAttempted = browsingPlanToRead() && !wasOnCard;
-  if (tbrAttempted) tbrResult = TbrStore::add(filename, book.title, book.authors);
+  // Everything else gets a button instead, a finished book included: adding that one is a reread.
+  if (browsingPlanToRead() && !wasOnCard) {
+    noteTbr(TbrStore::add(filename, book.title, book.authors));
+  } else {
+    switch (TbrStore::stateOf(filename)) {
+      case TbrStore::State::NotListed:
+        tbrNote = nullptr;
+        tbrOffer = true;
+        break;
+      case TbrStore::State::Listed:
+        noteTbr(TbrStore::AddResult::Listed);
+        break;
+      case TbrStore::State::Full:
+        noteTbr(TbrStore::AddResult::Full);
+        break;
+    }
+  }
+  downloadedPath = std::move(filename);
+  downloadedIndex = bookIndex;
 
   {
     RenderLock lock(*this);
     state = DOWNLOAD_COMPLETE;
   }
   requestUpdate(true);
+}
+
+void BookFusionBrowserActivity::noteTbr(const TbrStore::AddResult result) {
+  tbrOffer = false;
+  switch (result) {
+    case TbrStore::AddResult::Added:
+      tbrNote = tr(STR_TBR_ADDED);
+      break;
+    case TbrStore::AddResult::Listed:
+      tbrNote = tr(STR_ON_YOUR_TBR);
+      break;
+    case TbrStore::AddResult::Full:
+      tbrNote = tr(STR_TBR_FULL);
+      break;
+    case TbrStore::AddResult::Failed:
+      tbrNote = tr(STR_TBR_SAVE_FAILED);
+      tbrOffer = true;  // to try again
+      break;
+    case TbrStore::AddResult::Finished:
+      tbrNote = nullptr;
+      tbrOffer = true;
+      break;
+  }
 }
 
 BookFusionBrowserActivity::Transfer BookFusionBrowserActivity::transferBook(const int bookIndex, const bool partOfRun,
@@ -328,6 +562,12 @@ BookFusionBrowserActivity::Transfer BookFusionBrowserActivity::transferBook(cons
     downloadTotal = book.downloadSize;  // Drives the "Filesize: … (approx. …)" line
     strlcpy(downloadTitle, book.title, sizeof(downloadTitle));
     strlcpy(downloadAuthor, book.authors[0] != '\0' ? book.authors : tr(STR_UNKNOWN_AUTHOR), sizeof(downloadAuthor));
+    if (book.seriesTitle[0] == '\0' || book.seriesIndex < 0.0f) {
+      strlcpy(downloadSeries, book.seriesTitle, sizeof(downloadSeries));
+    } else {
+      snprintf(downloadSeries, sizeof(downloadSeries), "%s #%g", book.seriesTitle,
+               static_cast<double>(book.seriesIndex));
+    }
     downloadedCoverPath[0] = '\0';  // Cleared until pre-gen succeeds below
     strlcpy(downloadStatus, tr(STR_CONNECTING), sizeof(downloadStatus));
   }
@@ -432,7 +672,7 @@ BookFusionBrowserActivity::Transfer BookFusionBrowserActivity::transferBook(cons
 }
 
 bool BookFusionBrowserActivity::browsingPlanToRead() const {
-  return currentCategory == CATEGORY_PLAN_TO_READ && currentBookshelfId == 0 && !searchActive;
+  return currentCategory == CATEGORY_PLAN_TO_READ && currentBookshelfId == 0 && currentSeries.id == 0 && !searchActive;
 }
 
 // --- All to TBR ---
@@ -818,7 +1058,9 @@ void BookFusionBrowserActivity::loop() {
 
   if (state == ERROR) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      if (BF_TOKEN_STORE.hasToken()) {
+      if (fromReader()) {
+        openBook(finishedBook.bookPath);
+      } else if (BF_TOKEN_STORE.hasToken()) {
         {
           RenderLock lock(*this);
           state = CATEGORY_SELECTION;
@@ -832,6 +1074,21 @@ void BookFusionBrowserActivity::loop() {
   }
 
   if (state == DOWNLOAD_COMPLETE) {
+    if (fromReader() && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      openBook(downloadedPath);
+      return;
+    }
+    if (tbrOffer && mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+      const auto& book = searchResult.books[downloadedIndex];
+      // Not add(): that one leaves out books already finished.
+      const bool saved = TbrStore::toggle(downloadedPath, book.title, book.authors);
+      {
+        RenderLock lock(*this);
+        noteTbr(saved ? TbrStore::AddResult::Added : TbrStore::AddResult::Failed);
+      }
+      requestUpdate();
+      return;
+    }
     if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
         mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       {
@@ -869,13 +1126,44 @@ void BookFusionBrowserActivity::loop() {
     return;
   }
 
-  if (state == BROWSING) {
-    const int totalItems = searchResult.count;
-
+  if (state == SERIES_LIST) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       {
         RenderLock lock(*this);
         state = CATEGORY_SELECTION;
+      }
+      requestUpdate();
+      return;
+    }
+    int tappedIndex;
+    const auto tap = TouchListNav::tapRow(mappedInput, listRect(), seriesPage.count, selectedSeries,
+                                          /*hasSubtitle=*/false, tappedIndex);
+    if (tap != TouchListNav::TapResult::None) selectedSeries = tappedIndex;
+    if (tap == TouchListNav::TapResult::SelectionMoved) {
+      requestUpdate();
+      return;
+    }
+    if (tap == TouchListNav::TapResult::Activated || mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      currentSeries = seriesPage.series[selectedSeries];
+      currentCategory = CATEGORY_ALL_BOOKS;
+      currentBookshelfId = 0;
+      searchActive = false;
+      beginBrowse();
+      return;
+    }
+    pageThroughList();
+    return;
+  }
+
+  if (state == BROWSING) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      if (fromReader()) {
+        openBook(finishedBook.bookPath);
+        return;
+      }
+      {
+        RenderLock lock(*this);
+        state = currentSeries.id != 0 ? SERIES_LIST : CATEGORY_SELECTION;
       }
       requestUpdate();
       return;
@@ -902,127 +1190,144 @@ void BookFusionBrowserActivity::loop() {
     }
 
     // Plan to Read gives the front Right key to All to TBR, so only the side keys step there.
-    const bool planToRead = browsingPlanToRead();
-    if (planToRead && mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+    if (browsingPlanToRead() && mappedInput.wasReleased(MappedInputManager::Button::Right)) {
       startTbrRun();
       return;
     }
+    pageThroughList();
+  }
+}
 
-    // Tap = step through the current page. Falling off either end loads the
-    // adjacent API page so paging works without requiring the hold-Up/Down
-    // gesture. Coming back from a forward fall, the cursor lands on the
-    // first item of the new page; coming back from a backward fall, it
-    // lands on the last item — both keep "one step at a time" feeling
-    // continuous across the page break.
-    const auto nextBook = [this, totalItems] {
-      if (selectedIndex == totalItems - 1) {
-        if (searchResult.hasMore) {
-          loadPage(currentPage + 1);
-          return;
-        }
-        // On the last item of the last page — wrap forward to page 1 if we
-        // know there's more than one page. Mirrors the tap-Up wrap from page 1
-        // back to the last page. Lands on item 0 of page 1 so the continuous
-        // step keeps going forward.
-        if (currentPage > 1) {
-          loadPage(1);
-          return;
-        }
-      }
-      selectedIndex = ButtonNavigator::nextIndex(selectedIndex, totalItems);
-      requestUpdate();
-    };
-
-    const auto previousBook = [this, totalItems] {
-      // First item, not on page 1 → step back a page.
-      // First item, already on page 1, and we know there are more pages →
-      //   wrap all the way around to the last page.
-      // Either case lands on the last item of the loaded page so backward
-      // stepping feels continuous across the page break.
-      if (selectedIndex == 0) {
-        constexpr int perPage = BookFusionSearchResult::MAX_BOOKS;
-        const int lastPage = searchResult.totalCount > 0 ? (searchResult.totalCount + perPage - 1) / perPage : 0;
-        int target = 0;
-        if (currentPage > 1) {
-          target = currentPage - 1;
-        } else if (lastPage > 1) {
-          target = lastPage;
-        }
-        if (target > 0) {
-          loadPage(target);
-          if (state == BROWSING && searchResult.count > 0) {
-            selectedIndex = searchResult.count - 1;
-            requestUpdate();
-          }
-          return;
-        }
-      }
-      selectedIndex = ButtonNavigator::previousIndex(selectedIndex, totalItems);
-      requestUpdate();
-    };
-
-    if (planToRead) {
-      buttonNavigator.onRelease({MappedInputManager::Button::Down}, nextBook);
-      buttonNavigator.onRelease({MappedInputManager::Button::Up}, previousBook);
+// Stepping and paging through SERIES_LIST and BROWSING, whose pages are the server's.
+void BookFusionBrowserActivity::pageThroughList() {
+  const bool ofSeries = state == SERIES_LIST;
+  int& selected = ofSeries ? selectedSeries : selectedIndex;
+  const int totalItems = ofSeries ? seriesPage.count : searchResult.count;
+  const int pageNumber = ofSeries ? seriesPageNumber : currentPage;
+  const bool hasMore = ofSeries ? seriesPage.hasMore : searchResult.hasMore;
+  const int totalCount = ofSeries ? seriesPage.totalCount : searchResult.totalCount;
+  const int perPage = ofSeries ? BookFusionSeriesPage::MAX_SERIES : BookFusionSearchResult::MAX_BOOKS;
+  const int lastPage = totalCount > 0 ? (totalCount + perPage - 1) / perPage : 0;
+  const bool planToRead = !ofSeries && browsingPlanToRead();
+  const auto load = [this, ofSeries](const int page) {
+    if (ofSeries) {
+      loadSeriesPage(page);
     } else {
-      buttonNavigator.onNextRelease(nextBook);
-      buttonNavigator.onPreviousRelease(previousBook);
+      loadPage(page);
     }
+  };
 
-    // Hold = flip to the next/previous API page. Pagination is server-side
-    // (only `hasMore` is known, not the total page count), so we just bounce off
-    // the ends rather than wrapping.
-    const auto nextApiPage = [this] {
-      if (searchResult.hasMore) {
-        loadPage(currentPage + 1);
+  // Tap = step through the current page. Falling off either end loads the
+  // adjacent API page so paging works without requiring the hold-Up/Down
+  // gesture. Coming back from a forward fall, the cursor lands on the
+  // first item of the new page; coming back from a backward fall, it
+  // lands on the last item — both keep "one step at a time" feeling
+  // continuous across the page break.
+  const auto nextBook = [&] {
+    if (selected == totalItems - 1) {
+      if (hasMore) {
+        load(pageNumber + 1);
         return;
       }
-      // No more pages forward — wrap to page 1 (jump semantics: land on
-      // item 0). Mirrors the hold-Up wrap to the last page from page 1.
-      if (currentPage > 1) {
-        loadPage(1);
-      }
-    };
-
-    const auto previousApiPage = [this] {
-      if (currentPage > 1) {
-        loadPage(currentPage - 1);
+      // On the last item of the last page — wrap forward to page 1 if we
+      // know there's more than one page. Mirrors the tap-Up wrap from page 1
+      // back to the last page. Lands on item 0 of page 1 so the continuous
+      // step keeps going forward.
+      if (pageNumber > 1) {
+        load(1);
         return;
       }
-      // Already on page 1 — wrap to the last page when we know how many there
-      // are (Total-Count). Lands on item 0 of the last page (jump semantics)
-      // rather than the last item (which is the tap-Up continuous-step
-      // behaviour). If totalCount is unknown we leave hold-Up as a no-op.
-      constexpr int perPage = BookFusionSearchResult::MAX_BOOKS;
-      const int lastPage = searchResult.totalCount > 0 ? (searchResult.totalCount + perPage - 1) / perPage : 0;
-      if (lastPage > 1) {
-        loadPage(lastPage);
-      }
-    };
-
-    // Full Touch: a vertical swipe flips API pages, matching the held side
-    // key. Return immediately after dispatch — loadPage can leave BROWSING, so
-    // the button bindings below must not run against a state we just left. The
-    // lambdas' own bounds checks provide the one-page inertness pageSwipeDelta
-    // deliberately doesn't (see its doc comment).
-    switch (TouchListNav::pageSwipeDelta(mappedInput)) {
-      case +1:
-        nextApiPage();
-        return;
-      case -1:
-        previousApiPage();
-        return;
-      default:
-        break;
     }
+    selected = ButtonNavigator::nextIndex(selected, totalItems);
+    requestUpdate();
+  };
 
-    if (planToRead) {
-      buttonNavigator.onContinuous({MappedInputManager::Button::Down}, nextApiPage);
-      buttonNavigator.onContinuous({MappedInputManager::Button::Up}, previousApiPage);
-    } else {
-      buttonNavigator.onNextContinuous(nextApiPage);
-      buttonNavigator.onPreviousContinuous(previousApiPage);
+  const auto previousBook = [&] {
+    // First item, not on page 1 → step back a page.
+    // First item, already on page 1, and we know there are more pages →
+    //   wrap all the way around to the last page.
+    // Either case lands on the last item of the loaded page so backward
+    // stepping feels continuous across the page break.
+    if (selected == 0) {
+      int target = 0;
+      if (pageNumber > 1) {
+        target = pageNumber - 1;
+      } else if (lastPage > 1) {
+        target = lastPage;
+      }
+      if (target > 0) {
+        load(target);
+        const int loaded = ofSeries ? seriesPage.count : searchResult.count;
+        if (state != ERROR && loaded > 0) {
+          selected = loaded - 1;
+          requestUpdate();
+        }
+        return;
+      }
     }
+    selected = ButtonNavigator::previousIndex(selected, totalItems);
+    requestUpdate();
+  };
+
+  if (planToRead) {
+    buttonNavigator.onRelease({MappedInputManager::Button::Down}, nextBook);
+    buttonNavigator.onRelease({MappedInputManager::Button::Up}, previousBook);
+  } else {
+    buttonNavigator.onNextRelease(nextBook);
+    buttonNavigator.onPreviousRelease(previousBook);
+  }
+
+  // Hold = flip to the next/previous API page. Pagination is server-side
+  // (only `hasMore` is known, not the total page count), so we just bounce off
+  // the ends rather than wrapping.
+  const auto nextApiPage = [&] {
+    if (hasMore) {
+      load(pageNumber + 1);
+      return;
+    }
+    // No more pages forward — wrap to page 1 (jump semantics: land on
+    // item 0). Mirrors the hold-Up wrap to the last page from page 1.
+    if (pageNumber > 1) {
+      load(1);
+    }
+  };
+
+  const auto previousApiPage = [&] {
+    if (pageNumber > 1) {
+      load(pageNumber - 1);
+      return;
+    }
+    // Already on page 1 — wrap to the last page when we know how many there
+    // are (Total-Count). Lands on item 0 of the last page (jump semantics)
+    // rather than the last item (which is the tap-Up continuous-step
+    // behaviour). If totalCount is unknown we leave hold-Up as a no-op.
+    if (lastPage > 1) {
+      load(lastPage);
+    }
+  };
+
+  // Full Touch: a vertical swipe flips API pages, matching the held side
+  // key. Return immediately after dispatch — loadPage can leave BROWSING, so
+  // the button bindings below must not run against a state we just left. The
+  // lambdas' own bounds checks provide the one-page inertness pageSwipeDelta
+  // deliberately doesn't (see its doc comment).
+  switch (TouchListNav::pageSwipeDelta(mappedInput)) {
+    case +1:
+      nextApiPage();
+      return;
+    case -1:
+      previousApiPage();
+      return;
+    default:
+      break;
+  }
+
+  if (planToRead) {
+    buttonNavigator.onContinuous({MappedInputManager::Button::Down}, nextApiPage);
+    buttonNavigator.onContinuous({MappedInputManager::Button::Up}, previousApiPage);
+  } else {
+    buttonNavigator.onNextContinuous(nextApiPage);
+    buttonNavigator.onPreviousContinuous(previousApiPage);
   }
 }
 
@@ -1101,6 +1406,12 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
   } else if (searchActive && searchHeader[0] != '\0') {
     // Browsing search results — header reads 'Search: <term>'.
     headerTitle = searchHeader;
+  } else if (state == SERIES_LIST) {
+    headerTitle = tr(STR_SERIES);
+  } else if (currentSeries.id != 0) {
+    headerTitle = currentSeries.title;
+  } else if (fromReader()) {
+    headerTitle = finishedBook.series.c_str();
   } else if (currentBookshelfId != 0) {
     // Browsing inside a user shelf — header reads the shelf's own name.
     headerTitle = currentBookshelfName;
@@ -1115,7 +1426,8 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
 
     // Unified menu layout:
     //   [MENU_SEARCH_INDEX]                 → free-text search (magnifier icon)
-    //   [MENU_CATEGORY_BASE..MENU_SHELF_BASE) → functional categories (book/star/arrow/check/library icons)
+    //   [MENU_CATEGORY_BASE..MENU_SERIES_INDEX) → functional categories (book/star/arrow/check/library icons)
+    //   [MENU_SERIES_INDEX]                 → the series list (books icon)
     //   [MENU_SHELF_BASE..end]              → user shelves (folder icon)
     // No textual "── Bookshelves ──" separator: the icon changes between the
     // three groups are themselves the visual delimiters.
@@ -1126,7 +1438,8 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
         renderer, menuRect, total, selectedCategory,
         [this](int index) -> std::string {
           if (index == MENU_SEARCH_INDEX) return std::string(tr(STR_BF_SEARCH));
-          if (index < MENU_SHELF_BASE) {
+          if (index == MENU_SERIES_INDEX) return std::string(tr(STR_SERIES));
+          if (index < MENU_SERIES_INDEX) {
             return std::string(I18N.get(CATEGORIES[index - MENU_CATEGORY_BASE].nameId));
           }
           return std::string(bookshelves.shelves[index - MENU_SHELF_BASE].name);
@@ -1134,7 +1447,8 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
         nullptr,
         [](int index) -> UIIcon {
           if (index == MENU_SEARCH_INDEX) return UIIcon::Search;
-          if (index < MENU_SHELF_BASE) return CATEGORIES[index - MENU_CATEGORY_BASE].icon;
+          if (index == MENU_SERIES_INDEX) return UIIcon::Series;
+          if (index < MENU_SERIES_INDEX) return CATEGORIES[index - MENU_CATEGORY_BASE].icon;
           return UIIcon::Folder;
         },
         nullptr, true);
@@ -1225,9 +1539,11 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     const int maxWidth = pageWidth - 40;
     char line[128];
 
-    // Centre the cover + 4-line stack around the screen midpoint. Without a
+    const int lineCount = downloadSeries[0] != '\0' ? 5 : 4;
+
+    // Centre the cover + text stack around the screen midpoint. Without a
     // cover this degrades to the plain centred text card.
-    int y = pageHeight / 2 - 2 * lineH;
+    int y = pageHeight / 2 - lineCount * lineH / 2;
     if (downloadedCoverPath[0] != '\0') {
       FsFile coverFile;
       if (Storage.openFileForRead("BFB", downloadedCoverPath, coverFile)) {
@@ -1236,7 +1552,7 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
           const int coverH = metrics.homeCoverHeight;
           const int coverW = static_cast<int>(static_cast<float>(coverH) * static_cast<float>(bitmap.getWidth()) /
                                               static_cast<float>(bitmap.getHeight()));
-          const int stackH = coverH + coverTextGap + 4 * lineH;
+          const int stackH = coverH + coverTextGap + lineCount * lineH;
           const int coverY = pageHeight / 2 - stackH / 2;
           renderer.drawBitmap(bitmap, (pageWidth - coverW) / 2, coverY, coverW, coverH, 0.0f);
           y = coverY + coverH + coverTextGap;
@@ -1253,6 +1569,12 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     snprintf(line, sizeof(line), tr(STR_DOWNLOAD_AUTHOR_FORMAT), downloadAuthor);
     renderer.drawCenteredText(UI_10_FONT_ID, y, renderer.truncatedText(UI_10_FONT_ID, line, maxWidth).c_str());
     y += lineH;
+
+    if (downloadSeries[0] != '\0') {
+      snprintf(line, sizeof(line), tr(STR_DOWNLOAD_SERIES_FORMAT), downloadSeries);
+      renderer.drawCenteredText(UI_10_FONT_ID, y, renderer.truncatedText(UI_10_FONT_ID, line, maxWidth).c_str());
+      y += lineH;
+    }
 
     if (downloadTotal > 0) {
       // Duration estimate from the observed transfer rate (TLS decrypt + SD
@@ -1315,27 +1637,24 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     const int maxWidth = pageWidth - 40;
     auto title = renderer.truncatedText(UI_10_FONT_ID, downloadTitle, maxWidth);
     renderer.drawCenteredText(UI_10_FONT_ID, textBaseY + 30, title.c_str());
-    if (tbrAttempted) {
-      const char* note = nullptr;
-      switch (tbrResult) {
-        case TbrStore::AddResult::Added:
-          note = tr(STR_TBR_ADDED);
-          break;
-        case TbrStore::AddResult::Listed:
-          note = tr(STR_ON_YOUR_TBR);
-          break;
-        case TbrStore::AddResult::Full:
-          note = tr(STR_TBR_FULL);
-          break;
-        case TbrStore::AddResult::Failed:
-          note = tr(STR_TBR_SAVE_FAILED);
-          break;
-        case TbrStore::AddResult::Finished:
-          break;
-      }
-      if (note) renderer.drawCenteredText(UI_10_FONT_ID, textBaseY + 60, note);
-    }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    if (tbrNote) renderer.drawCenteredText(UI_10_FONT_ID, textBaseY + 60, tbrNote);
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), fromReader() ? tr(STR_OPEN) : "", "",
+                                              tbrOffer ? tr(STR_ADD_TO_TBR) : "", /*directional=*/false);
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, /*allSlots=*/true);
+    if (SETTINGS.darkMode) renderer.invertScreen();
+    renderer.displayBuffer();
+    return;
+  }
+
+  if (state == SERIES_LIST) {
+    char indicator[24];
+    pageLabel(indicator, sizeof(indicator), seriesPageNumber, BookFusionSeriesPage::MAX_SERIES, seriesPage.totalCount,
+              seriesPage.hasMore);
+    GUI.drawList(
+        renderer, listRect(), seriesPage.count, selectedSeries,
+        [this](int index) -> std::string { return std::string(seriesPage.series[index].title); }, nullptr,
+        [](int) { return UIIcon::Series; }, nullptr, false, nullptr, indicator);
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     if (SETTINGS.darkMode) renderer.invertScreen();
     renderer.displayBuffer();
@@ -1347,25 +1666,21 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
   const Rect contentRect = listRect();
 
   // These pages are the SERVER's, not this rect's rows, so the shared counter
-  // strip gets our wording. Prefer the exact count when BookFusion returned a
-  // `Total-Count` response header (we read it into searchResult.totalCount in
-  // the client); if the header is missing, fall back to the `+` suffix so the
-  // user at least knows more pages exist.
+  // strip gets our wording.
   char indicator[24];
-  if (searchResult.totalCount > 0) {
-    const int perPage = BookFusionSearchResult::MAX_BOOKS;
-    const int totalPages = (searchResult.totalCount + perPage - 1) / perPage;
-    snprintf(indicator, sizeof(indicator), "%d / %d", currentPage, totalPages);
-  } else if (searchResult.hasMore) {
-    snprintf(indicator, sizeof(indicator), "%d / %d+", currentPage, currentPage);
-  } else {
-    snprintf(indicator, sizeof(indicator), "%d / %d", currentPage, currentPage);
-  }
+  pageLabel(indicator, sizeof(indicator), currentPage, BookFusionSearchResult::MAX_BOOKS, searchResult.totalCount,
+            searchResult.hasMore);
 
   GUI.drawList(
       renderer, contentRect, searchResult.count, selectedIndex,
       [this](int index) -> std::string { return std::string(searchResult.books[index].title); },
-      [this](int index) -> std::string { return std::string(searchResult.books[index].authors); },
+      [this](int index) -> std::string {
+        const BookFusionBook& book = searchResult.books[index];
+        if (currentSeries.id == 0 || book.seriesIndex < 0.0f) return std::string(book.authors);
+        char line[80];
+        snprintf(line, sizeof(line), "#%g \xC2\xB7 %s", static_cast<double>(book.seriesIndex), book.authors);
+        return std::string(line);
+      },
       [this](int index) { return downloadedFlags[index] ? UIIcon::Check : UIIcon::BookFusion; }, nullptr, false,
       nullptr, indicator);
 

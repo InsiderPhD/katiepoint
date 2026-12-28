@@ -43,6 +43,9 @@ struct BookFusionBook {
   char categories[96] = {};
   char bookshelves[96] = {};
   char lists[96] = {};
+  // The series searchBooks() was asked for, else the book's first one. Empty and < 0 when there is none.
+  char seriesTitle[64] = {};
+  float seriesIndex = -1.0f;
 };
 
 /**
@@ -84,6 +87,23 @@ struct BookFusionBookshelfList {
   static constexpr int MAX_SHELVES = 64;
   BookFusionBookshelf shelves[MAX_SHELVES];
   int count = 0;
+};
+
+struct BookFusionSeries {
+  uint32_t id = 0;
+  char title[64] = {};
+};
+
+/**
+ * One page of the series in the user's library, by title. A library can have
+ * hundreds, so unlike the shelves they are never all in memory (1 KB a page).
+ */
+struct BookFusionSeriesPage {
+  static constexpr int MAX_SERIES = 15;
+  BookFusionSeries series[MAX_SERIES];
+  int count = 0;
+  int totalCount = 0;  // 0 means the server didn't tell us
+  bool hasMore = false;
 };
 
 /**
@@ -210,8 +230,10 @@ class BookFusionSyncClient {
   // (sent as `bookshelf_id` in the request body alongside list/sort/page).
   // query, when non-null and non-empty, is a free-text search over the library
   // (sent as `query`; server-side matching, same param the KOReader plugin uses).
+  // series, when non-null, restricts it to that series (`series_id`) and fills in seriesIndex for it.
   static Error searchBooks(int page, BookFusionSearchResult& out, const char* list = nullptr,
-                           const char* sort = nullptr, uint32_t bookshelfId = 0, const char* query = nullptr);
+                           const char* sort = nullptr, uint32_t bookshelfId = 0, const char* query = nullptr,
+                           const BookFusionSeries* series = nullptr);
   static Error getDownloadUrl(uint32_t bookId, char* outUrl, size_t maxLen);
 
   // Close the shared keep-alive connection. Call when a sync/browse session is
@@ -223,6 +245,11 @@ class BookFusionSyncClient {
   // Returns the user's custom shelves. POSTs `{}` to /api/user/bookshelves/search.
   // The plugin source treats this as un-paginated; we accept that.
   static Error searchBookshelves(BookFusionBookshelfList& out);
+
+  // --- Series ---
+  // One page of the library's series, by title; query as in searchBooks. Same calls as the KOReader
+  // plugin (bf_api.lua searchSeries).
+  static Error searchSeries(int page, BookFusionSeriesPage& out, const char* query = nullptr);
 
   // --- Reading Time ---
   // Sends a single reading-time record to POST /api/user/reading/track.

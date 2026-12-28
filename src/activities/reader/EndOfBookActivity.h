@@ -35,8 +35,8 @@ class EndOfBookActivity final : public Activity {
   bool handlesDirectTouch() const override { return true; }
 
  private:
-  enum class Row : uint8_t { Continue, ReadNext, SaveNext, ReadTbr, Rate, Home };
-  static constexpr int MAX_ROWS = 6;
+  enum class Row : uint8_t { Continue, ReadNext, SaveNext, FindNext, ReadTbr, Rate, Home };
+  static constexpr int MAX_ROWS = 7;
 
   std::shared_ptr<Epub> epub;
   const Shown shown;
@@ -55,6 +55,9 @@ class EndOfBookActivity final : public Activity {
   bool coverPending = false;  // no thumbnail yet: made after the first paint
   // Built once in onEnter(): render() must not read the stats store from the render task.
   std::string seriesLine;
+  std::string seriesName;     // for FindNext
+  float seriesNumber = 0.0f;  // the same
+  bool findFailed = false;    // FindNext could not start: not enough memory
   std::string readingTime;
   std::string daysRead;
   std::string startedOn;
@@ -67,6 +70,8 @@ class EndOfBookActivity final : public Activity {
   void activateSelected();
   void rate();
   void toggleSaveNext();
+  bool canFindNext() const;
+  void findNext();
   void backToBook();
 
   // The book's details and the rows: stacked in portrait, side by side in landscape.

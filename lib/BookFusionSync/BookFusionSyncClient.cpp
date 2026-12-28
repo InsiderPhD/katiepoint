@@ -501,8 +501,10 @@ class BookFusionBookmarkListStream final : public Stream {
 
 class BookFusionSearchJsonStream final : public Stream {
  public:
-  BookFusionSearchJsonStream(BookFusionSearchResult& out, int page)
+  // seriesTitle: whose number seriesIndex takes for a book in more than one series, or null.
+  BookFusionSearchJsonStream(BookFusionSearchResult& out, int page, const char* seriesTitle)
       : out_(out),
+        seriesTitle_(seriesTitle),
         parser_(JsonCallbacks{this, sOnKey, sOnString, sOnNumber, sOnBool, sOnNull, sOnObjectStart, sOnObjectEnd,
                               sOnArrayStart, sOnArrayEnd}) {
     out_.count = 0;
@@ -541,6 +543,9 @@ class BookFusionSearchJsonStream final : public Stream {
     BOOKSHELVES,
     LISTS,
     LIST_ITEM_NAME,
+    SERIES,
+    SERIES_TITLE,
+    SERIES_INDEX,
   };
 
   // Which of the three organisational arrays we're currently inside.
@@ -594,6 +599,14 @@ class BookFusionSearchJsonStream final : public Stream {
         lastKey_ = LastKey::BOOKSHELVES;
       } else if (keyEquals(key, len, "lists")) {
         lastKey_ = LastKey::LISTS;
+      } else if (keyEquals(key, len, "series")) {
+        lastKey_ = LastKey::SERIES;
+      }
+    } else if (inSeriesItem_ && depth_ == seriesItemDepth_) {
+      if (keyEquals(key, len, "title")) {
+        lastKey_ = LastKey::SERIES_TITLE;
+      } else if (keyEquals(key, len, "index")) {
+        lastKey_ = LastKey::SERIES_INDEX;
       }
     } else if (inCover_ && depth_ == coverDepth_ && keyEquals(key, len, "url")) {
       lastKey_ = LastKey::COVER_URL;
@@ -625,6 +638,12 @@ class BookFusionSearchJsonStream final : public Stream {
       case LastKey::LIST_ITEM_NAME:
         appendToCurrentList(value, len);
         break;
+      case LastKey::SERIES_TITLE:
+        safeCopyToken(itemSeriesTitle_, sizeof(itemSeriesTitle_), value, len);
+        break;
+      case LastKey::SERIES_INDEX:  // sent as text as well as a number
+        itemSeriesIndex_ = parseIndex(value);
+        break;
       default:
         // Direct string element inside one of the organisational arrays
         // (i.e. ["a","b"] rather than [{"name":"a"}]).
@@ -644,8 +663,16 @@ class BookFusionSearchJsonStream final : public Stream {
       // never matches the nested formats[].download_size, so this is the primary
       // format's size, consistent with the singular `format` field used elsewhere.
       currentBook_.downloadSize = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+    } else if (lastKey_ == LastKey::SERIES_INDEX) {
+      itemSeriesIndex_ = parseIndex(value);
     }
     lastKey_ = LastKey::NONE;
+  }
+
+  static float parseIndex(const char* value) {
+    char* end = nullptr;
+    const float index = strtof(value, &end);
+    return end != value && index >= 0.0f ? index : -1.0f;
   }
 
   void onObjectStart() {
@@ -660,6 +687,11 @@ class BookFusionSearchJsonStream final : public Stream {
     } else if (inList_ && !inListItem_ && depth_ == listDepth_) {
       inListItem_ = true;
       listItemDepth_ = depth_ + 1;
+    } else if (inSeries_ && depth_ == seriesDepth_) {
+      inSeriesItem_ = true;
+      seriesItemDepth_ = depth_ + 1;
+      itemSeriesTitle_[0] = '\0';
+      itemSeriesIndex_ = -1.0f;
     }
     ++depth_;
     lastKey_ = LastKey::NONE;
@@ -675,6 +707,14 @@ class BookFusionSearchJsonStream final : public Stream {
     } else if (inListItem_ && depth_ == listItemDepth_) {
       inListItem_ = false;
       listItemDepth_ = 0;
+    } else if (inSeriesItem_ && depth_ == seriesItemDepth_) {
+      const bool wanted = seriesTitle_ && strcmp(itemSeriesTitle_, seriesTitle_) == 0;
+      if (wanted || currentBook_.seriesTitle[0] == '\0') {
+        strlcpy(currentBook_.seriesTitle, itemSeriesTitle_, sizeof(currentBook_.seriesTitle));
+        currentBook_.seriesIndex = itemSeriesIndex_;
+      }
+      inSeriesItem_ = false;
+      seriesItemDepth_ = 0;
     } else if (inBook_ && depth_ == bookDepth_) {
       commitBook();
       inBook_ = false;
@@ -697,6 +737,9 @@ class BookFusionSearchJsonStream final : public Stream {
       currentList_ = (lastKey_ == LastKey::CATEGORIES)    ? ListField::CATEGORIES
                      : (lastKey_ == LastKey::BOOKSHELVES) ? ListField::BOOKSHELVES
                                                           : ListField::LISTS;
+    } else if (inBook_ && lastKey_ == LastKey::SERIES && depth_ == bookDepth_) {
+      inSeries_ = true;
+      seriesDepth_ = depth_ + 1;
     }
     ++depth_;
     lastKey_ = LastKey::NONE;
@@ -710,6 +753,9 @@ class BookFusionSearchJsonStream final : public Stream {
       inList_ = false;
       listDepth_ = 0;
       currentList_ = ListField::NONE;
+    } else if (inSeries_ && depth_ == seriesDepth_) {
+      inSeries_ = false;
+      seriesDepth_ = 0;
     }
     if (rootArraySeen_ && depth_ == 1) {
       rootArrayClosed_ = true;
@@ -752,8 +798,11 @@ class BookFusionSearchJsonStream final : public Stream {
   }
 
   BookFusionSearchResult& out_;
+  const char* seriesTitle_;
   StreamingJsonParser parser_;
   BookFusionBook currentBook_;
+  char itemSeriesTitle_[sizeof(BookFusionSeries::title)] = {};
+  float itemSeriesIndex_ = -1.0f;
   LastKey lastKey_ = LastKey::NONE;
   size_t bytesRead_ = 0;
   uint8_t depth_ = 0;
@@ -763,6 +812,10 @@ class BookFusionSearchJsonStream final : public Stream {
   uint8_t authorDepth_ = 0;
   uint8_t listDepth_ = 0;
   uint8_t listItemDepth_ = 0;
+  uint8_t seriesDepth_ = 0;
+  uint8_t seriesItemDepth_ = 0;
+  bool inSeries_ = false;
+  bool inSeriesItem_ = false;
   bool rootArraySeen_ = false;
   bool rootArrayClosed_ = false;
   bool inBook_ = false;
@@ -774,12 +827,18 @@ class BookFusionSearchJsonStream final : public Stream {
   ListField currentList_ = ListField::NONE;
 };
 
-class BookFusionBookshelfJsonStream final : public Stream {
+// The id and name of each object in a root array: bookshelves and series.
+class BookFusionNamedListStream final : public Stream {
  public:
+  // One item; false when there is no room for it.
+  using Add = bool (*)(void* ctx, uint32_t id, const char* name);
+
   // Doesn't reset out.count — callers manage it so we can accumulate across
   // pages when searchBookshelves iterates the paginated endpoint.
-  explicit BookFusionBookshelfJsonStream(BookFusionBookshelfList& out)
-      : out_(out),
+  explicit BookFusionNamedListStream(const char* nameKey, const Add add, void* ctx)
+      : nameKey_(nameKey),
+        add_(add),
+        ctx_(ctx),
         parser_(JsonCallbacks{this, sOnKey, sOnString, sOnNumber, sOnBool, sOnNull, sOnObjectStart, sOnObjectEnd,
                               sOnArrayStart, sOnArrayEnd}) {}
 
@@ -808,38 +867,38 @@ class BookFusionBookshelfJsonStream final : public Stream {
   };
 
   static void sOnKey(void* ctx, const char* key, size_t len) {
-    static_cast<BookFusionBookshelfJsonStream*>(ctx)->onKey(key, len);
+    static_cast<BookFusionNamedListStream*>(ctx)->onKey(key, len);
   }
 
   static void sOnString(void* ctx, const char* value, size_t len) {
-    static_cast<BookFusionBookshelfJsonStream*>(ctx)->onString(value, len);
+    static_cast<BookFusionNamedListStream*>(ctx)->onString(value, len);
   }
 
   static void sOnNumber(void* ctx, const char* value, size_t len) {
-    static_cast<BookFusionBookshelfJsonStream*>(ctx)->onNumber(value, len);
+    static_cast<BookFusionNamedListStream*>(ctx)->onNumber(value, len);
   }
 
   static void sOnBool(void* ctx, bool /*value*/) {
-    static_cast<BookFusionBookshelfJsonStream*>(ctx)->lastKey_ = LastKey::NONE;
+    static_cast<BookFusionNamedListStream*>(ctx)->lastKey_ = LastKey::NONE;
   }
 
-  static void sOnNull(void* ctx) { static_cast<BookFusionBookshelfJsonStream*>(ctx)->lastKey_ = LastKey::NONE; }
+  static void sOnNull(void* ctx) { static_cast<BookFusionNamedListStream*>(ctx)->lastKey_ = LastKey::NONE; }
 
-  static void sOnObjectStart(void* ctx) { static_cast<BookFusionBookshelfJsonStream*>(ctx)->onObjectStart(); }
+  static void sOnObjectStart(void* ctx) { static_cast<BookFusionNamedListStream*>(ctx)->onObjectStart(); }
 
-  static void sOnObjectEnd(void* ctx) { static_cast<BookFusionBookshelfJsonStream*>(ctx)->onObjectEnd(); }
+  static void sOnObjectEnd(void* ctx) { static_cast<BookFusionNamedListStream*>(ctx)->onObjectEnd(); }
 
-  static void sOnArrayStart(void* ctx) { static_cast<BookFusionBookshelfJsonStream*>(ctx)->onArrayStart(); }
+  static void sOnArrayStart(void* ctx) { static_cast<BookFusionNamedListStream*>(ctx)->onArrayStart(); }
 
-  static void sOnArrayEnd(void* ctx) { static_cast<BookFusionBookshelfJsonStream*>(ctx)->onArrayEnd(); }
+  static void sOnArrayEnd(void* ctx) { static_cast<BookFusionNamedListStream*>(ctx)->onArrayEnd(); }
 
   void onKey(const char* key, size_t len) {
     lastKey_ = LastKey::NONE;
 
-    if (inShelf_ && depth_ == shelfDepth_) {
+    if (inItem_ && depth_ == itemDepth_) {
       if (keyEquals(key, len, "id")) {
         lastKey_ = LastKey::ID;
-      } else if (keyEquals(key, len, "name")) {
+      } else if (keyEquals(key, len, nameKey_)) {
         lastKey_ = LastKey::NAME;
       }
     }
@@ -847,36 +906,36 @@ class BookFusionBookshelfJsonStream final : public Stream {
 
   void onString(const char* value, size_t len) {
     if (lastKey_ == LastKey::ID) {
-      currentShelf_.id = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+      currentId_ = static_cast<uint32_t>(strtoul(value, nullptr, 10));
     } else if (lastKey_ == LastKey::NAME) {
-      safeCopyToken(currentShelf_.name, sizeof(currentShelf_.name), value, len);
+      safeCopyToken(currentName_, sizeof(currentName_), value, len);
     }
     lastKey_ = LastKey::NONE;
   }
 
   void onNumber(const char* value, size_t /*len*/) {
     if (lastKey_ == LastKey::ID) {
-      currentShelf_.id = static_cast<uint32_t>(strtoul(value, nullptr, 10));
+      currentId_ = static_cast<uint32_t>(strtoul(value, nullptr, 10));
     }
     lastKey_ = LastKey::NONE;
   }
 
   void onObjectStart() {
-    if (rootArraySeen_ && !inShelf_ && depth_ == 1) {
-      currentShelf_ = BookFusionBookshelf{};
-      safeCopyToken(currentShelf_.name, sizeof(currentShelf_.name), "Unnamed", 7);
-      shelfDepth_ = depth_ + 1;
-      inShelf_ = true;
+    if (rootArraySeen_ && !inItem_ && depth_ == 1) {
+      currentId_ = 0;
+      safeCopyToken(currentName_, sizeof(currentName_), "Unnamed", 7);
+      itemDepth_ = depth_ + 1;
+      inItem_ = true;
     }
     ++depth_;
     lastKey_ = LastKey::NONE;
   }
 
   void onObjectEnd() {
-    if (inShelf_ && depth_ == shelfDepth_) {
-      commitShelf();
-      inShelf_ = false;
-      shelfDepth_ = 0;
+    if (inItem_ && depth_ == itemDepth_) {
+      commitItem();
+      inItem_ = false;
+      itemDepth_ = 0;
     }
     if (depth_ > 0) --depth_;
     lastKey_ = LastKey::NONE;
@@ -898,25 +957,24 @@ class BookFusionBookshelfJsonStream final : public Stream {
     lastKey_ = LastKey::NONE;
   }
 
-  void commitShelf() {
-    if (currentShelf_.id == 0) return;
-    if (out_.count >= BookFusionBookshelfList::MAX_SHELVES) {
-      capped_ = true;
-      return;
-    }
-    out_.shelves[out_.count++] = currentShelf_;
+  void commitItem() {
+    if (currentId_ == 0) return;
+    if (!add_(ctx_, currentId_, currentName_)) capped_ = true;
   }
 
-  BookFusionBookshelfList& out_;
+  const char* nameKey_;
+  Add add_;
+  void* ctx_;
   StreamingJsonParser parser_;
-  BookFusionBookshelf currentShelf_;
+  uint32_t currentId_ = 0;
+  char currentName_[64] = {};
   LastKey lastKey_ = LastKey::NONE;
   size_t bytesRead_ = 0;
   uint8_t depth_ = 0;
-  uint8_t shelfDepth_ = 0;
+  uint8_t itemDepth_ = 0;
   bool rootArraySeen_ = false;
   bool rootArrayClosed_ = false;
-  bool inShelf_ = false;
+  bool inItem_ = false;
   bool capped_ = false;
 };
 }  // namespace
@@ -1092,8 +1150,8 @@ BookFusionSyncClient::Error BookFusionSyncClient::setProgress(uint32_t bookId, c
 // --- Library Browse & Download ---
 
 BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusionSearchResult& out, const char* list,
-                                                              const char* sort, uint32_t bookshelfId,
-                                                              const char* query) {
+                                                              const char* sort, uint32_t bookshelfId, const char* query,
+                                                              const BookFusionSeries* series) {
   if (!BF_TOKEN_STORE.hasToken()) return NO_TOKEN;
 
   char url[128];
@@ -1119,6 +1177,9 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   if (bookshelfId != 0) {
     reqBody["bookshelf_id"] = bookshelfId;
   }
+  if (series != nullptr) {
+    reqBody["series_id"] = series->id;
+  }
   // Free-text search, sent alongside (not instead of) any list/shelf filter.
   // Omitted when empty rather than sent as `query: ""` — the KOReader plugin
   // guards it the same way (bf_browser.lua loadNextBookPage), and an empty
@@ -1132,7 +1193,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   // The response body streams through BookFusionSearchJsonStream during the
   // request; BookFusion's `Total-Count` header (total books across all pages)
   // is captured by the shared event handler.
-  BookFusionSearchJsonStream responseStream(out, page);
+  BookFusionSearchJsonStream responseStream(out, page, series ? series->title : nullptr);
   int totalCount = 0;
   const int httpCode =
       performRequest(url, "POST", "application/json", &bodyStr, nullptr, &responseStream, &totalCount, true);
@@ -1240,7 +1301,17 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBookshelves(BookFusionBo
     JsonText::write(reqBody, bodyStr);
 
     const int countBeforePage = out.count;
-    BookFusionBookshelfJsonStream responseStream(out);
+    BookFusionNamedListStream responseStream(
+        "name",
+        [](void* ctx, const uint32_t id, const char* name) {
+          auto& list = *static_cast<BookFusionBookshelfList*>(ctx);
+          if (list.count >= BookFusionBookshelfList::MAX_SHELVES) return false;
+          BookFusionBookshelf& shelf = list.shelves[list.count++];
+          shelf.id = id;
+          strlcpy(shelf.name, name, sizeof(shelf.name));
+          return true;
+        },
+        &out);
     int pageTotalCount = 0;
     const int httpCode =
         performRequest(url, "POST", "application/json", &bodyStr, nullptr, &responseStream, &pageTotalCount, true);
@@ -1286,6 +1357,50 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBookshelves(BookFusionBo
     LOG_DBG("BFS", "searchBookshelves: capped at %d / %d shelves; extras dropped", out.count, totalCount);
   }
   LOG_DBG("BFS", "searchBookshelves: loaded %d shelves", out.count);
+  return OK;
+}
+
+BookFusionSyncClient::Error BookFusionSyncClient::searchSeries(const int page, BookFusionSeriesPage& out,
+                                                               const char* query) {
+  if (!BF_TOKEN_STORE.hasToken()) return NO_TOKEN;
+  out.count = 0;
+  out.hasMore = false;
+
+  char url[128];
+  snprintf(url, sizeof(url), "%s/api/user/series/search", BASE_URL);
+  JsonDocument reqBody;
+  reqBody["page"] = page;
+  reqBody["per_page"] = BookFusionSeriesPage::MAX_SERIES;
+  reqBody["sort"] = "title-asc";
+  if (query != nullptr && query[0] != '\0') reqBody["query"] = query;
+  String bodyStr;
+  JsonText::write(reqBody, bodyStr);
+
+  BookFusionNamedListStream responseStream(
+      "title",
+      [](void* ctx, const uint32_t id, const char* title) {
+        auto& list = *static_cast<BookFusionSeriesPage*>(ctx);
+        if (list.count >= BookFusionSeriesPage::MAX_SERIES) return false;
+        BookFusionSeries& series = list.series[list.count++];
+        series.id = id;
+        strlcpy(series.title, title, sizeof(series.title));
+        return true;
+      },
+      &out);
+  int totalCount = 0;
+  const int httpCode =
+      performRequest(url, "POST", "application/json", &bodyStr, nullptr, &responseStream, &totalCount, true);
+  LOG_DBG("BFS", "searchSeries page=%d response: %d (%d series, total %d)", page, httpCode, out.count, totalCount);
+  if (httpCode == 401) return AUTH_FAILED;
+  if (httpCode < 0) return NETWORK_ERROR;
+  if (httpCode != 200) return SERVER_ERROR;
+  if (!responseStream.ok()) {
+    LOG_ERR("BFS", "searchSeries JSON parse error after %zu bytes", responseStream.bytesRead());
+    return JSON_ERROR;
+  }
+  out.totalCount = totalCount;
+  out.hasMore = totalCount > 0 ? page * BookFusionSeriesPage::MAX_SERIES < totalCount
+                               : out.count == BookFusionSeriesPage::MAX_SERIES;
   return OK;
 }
 

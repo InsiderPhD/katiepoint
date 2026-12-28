@@ -410,6 +410,7 @@ The place is still kept after that: choose **Return to Last Place** in the reade
 When a page turn takes an EPUB to 95%, the point where it counts as finished, a **Book Finished** screen shows the book's cover, how long you spent reading it, on how many days, and when you started and finished. It appears once per book; **Continue Reading** or **Back** goes on to your next page. The same screen comes up again after the last page. From there:
 
 - **Read Next in Series** opens the next book of the series, preferring one you have not finished. The series comes from the book's own details, and the book is found through the Library, so open the **Library** once after adding books.
+- **Find Next on BookFusion** appears when your BookFusion account is linked and the card has no next book in the series, or skips a number. It opens the series on BookFusion with the next book selected, ready to download.
 - **Rate this book on Hardcover** appears when Hardcover is set up.
 - **Home** closes the book. After the last page, **Back** returns to it.
 
@@ -445,6 +446,7 @@ Hold a book in any list and choose **Add to TBR** (up to 50 books). **Saved → 
 - **Move a book:** on touch boards, tap the arrows beside it. On readers with front keys, press **Edit**, step the book up or down with **^** and **v** or the side keys, and press **Done**.
 - **Fill it from Hardcover:** with a Hardcover key set up, **Sync** adds the books on your *Want to Read* shelf that are on this card (see [docs/user-guide/hardcover.md](docs/user-guide/hardcover.md)). A book you removed comes back at the next Sync while it is still *Want to Read* there.
 - **Fill it from BookFusion:** a book you download from your **Plan to Read** list goes on the end. **All to TBR** on that list adds every book of it that is already on the card, then offers to **Download** the ones that are not and adds those too. It leaves out books you have finished, and stops when the list is full. **Stop** ends the downloads; run it again to go on. On readers with front keys, use the side keys to step through Plan to Read.
+- After any other BookFusion download, choose **Add to TBR** beside **Back**. On readers with front buttons it is the right-hand one.
 - **Edit it in a browser:** the web UI's **To Be Read** tab searches the books on the card, adds them, and drags the list into order.
 - **Open** starts reading it.
 - When you finish a book, the end-of-book screen offers the first one as **Read Next on Your TBR**, beside the next in the series, and the finished book leaves the list. **Add Next in Series to TBR** saves the next one for later.
