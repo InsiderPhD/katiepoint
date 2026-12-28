@@ -47,6 +47,11 @@ struct VocabList {
 // Load the list. A missing file is an empty list (true).
 bool load(VocabList& list);
 
+// The saved word for a day (a local day number), and its book, which may be
+// empty. The same day gives the same word (DailyMix::score). False when nothing
+// is saved. Holds the whole list while it runs.
+bool pickForDay(uint32_t day, std::string& word, std::string& book);
+
 // Drop entry i and rewrite the file (temp file, then rename). Updates `list`.
 bool remove(VocabList& list, size_t index);
 

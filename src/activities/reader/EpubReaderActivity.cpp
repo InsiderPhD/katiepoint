@@ -1409,6 +1409,33 @@ void EpubReaderActivity::loop() {
     }
   }
 
+  // ── A tap on a link follows it (before the tap zones) ────────────────────
+  // Every internal link is one of the page's footnote entries (the parser
+  // records footnotes and cross-references alike), and footnoteMarkerMask says
+  // which of them are drawn here, so a page without links costs nothing. Only a
+  // stationary tap counts: a finger rolling into a page-turn tap must not jump
+  // away. Back returns, as from the Footnotes menu (savePosition).
+  {
+    int tapX, tapY;
+    if (footnoteMarkerMask != 0 && mappedInput.wasTapPoint(tapX, tapY) && mappedInput.wasStationaryTap()) {
+      const int8_t hit = footnoteMarkerAt(tapX, tapY);
+      if (hit >= 0) {
+        std::string href;
+        {
+          RenderLock lock(*this);
+          if (static_cast<size_t>(hit) < currentPageFootnotes.size()) href = currentPageFootnotes[hit].href;
+        }
+        if (!href.empty()) {
+          LOG_DBG("ERS", "Link tap: %s", href.c_str());
+          lastPageTurnTime = millis();
+          navigateToHref(href, true);
+          requestUpdate();
+          return;
+        }
+      }
+    }
+  }
+
   // ── Bound swipes and edge swipes (Reader Controls) ──────────────────────
   // Only bound swipes arrive here; an unbound one does nothing on the reading
   // page (MappedInputManager drops it rather than injecting a side-key press).
@@ -2959,6 +2986,8 @@ void EpubReaderActivity::saveClipping(const ClippingResult& clip, const std::str
     }
   }
   const bool saved = addResult == ClippingStore::AddResult::Added && exported;
+  // The stored text, not clip.text: the store may have shortened it.
+  if (saved) HardcoverSync::queueHighlight(CLIPPINGS.getBookFilePath(), CLIPPINGS.getClippings().back().text);
   GUI.drawPopup(renderer, addResult == ClippingStore::AddResult::LimitReached ? tr(STR_CLIPPING_LIMIT_REACHED)
                           : saved                                             ? tr(STR_CLIPPING_SAVED)
                                                                               : tr(STR_CLIPPING_FAILED));
@@ -6071,6 +6100,15 @@ void EpubReaderActivity::openReaderMenu() {
       onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
     }
   });
+}
+
+bool EpubReaderActivity::openLightPanel(const uint8_t edge) {
+  // A tile may leave the page, so a footnote being chosen on it is let go.
+  if (footnoteSelectIndex >= 0) cancelFootnoteSelect();
+  dispatchingSwipe = edge;
+  executeReaderAction(CrossPointSettings::READER_ACTION_LIGHT_PANEL);
+  dispatchingSwipe = CrossPointSettings::READER_SWIPE_COUNT;
+  return true;
 }
 
 bool EpubReaderActivity::executeReaderAction(CrossPointSettings::READER_ACTION action) {

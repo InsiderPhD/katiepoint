@@ -80,6 +80,11 @@ class Activity {
   // diverts bound swipes away from their usual button injection here, so a
   // reader that does not dispatch them (TXT) keeps every swipe working.
   virtual bool dispatchesReaderSwipes() const { return false; }
+  // Opens the light panel itself when an edge swipe asks for it, and returns
+  // true. The EPUB reader does: its panel's tiles hand actions back to the open
+  // book. False: main.cpp pushes a plain panel, with those tiles greyed out.
+  // `edge` is the CrossPointSettings::READER_SWIPE_EDGE_* slot.
+  virtual bool openLightPanel(uint8_t /*edge*/) { return false; }
   // X4 Pro only. True for overlays that close themselves on a home-key tap
   // (the light panel): main.cpp then skips its global tap-is-Go-Home, which
   // would otherwise close the book underneath as well.

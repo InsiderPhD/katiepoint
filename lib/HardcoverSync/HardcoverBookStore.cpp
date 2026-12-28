@@ -9,19 +9,20 @@
 #include <cstdio>
 #include <cstring>
 
-void HardcoverBookStore::buildSidecarPath(const char* epubPath, char* outPath, const size_t maxLen) {
+void HardcoverBookStore::buildSidecarPath(const char* epubPath, const char* extension, char* outPath,
+                                          const size_t maxLen) {
   MD5Builder md5;
   md5.begin();
   md5.add(epubPath);
   md5.calculate();
-  snprintf(outPath, maxLen, "/.crosspoint/hardcover_%s.json", md5.toString().c_str());
+  snprintf(outPath, maxLen, "/.crosspoint/hardcover_%s.%s", md5.toString().c_str(), extension);
 }
 
 bool HardcoverBookStore::load(const char* epubPath, HardcoverBookLink& out) {
   out = HardcoverBookLink{};
 
   char sidecarPath[72];
-  buildSidecarPath(epubPath, sidecarPath, sizeof(sidecarPath));
+  buildSidecarPath(epubPath, "json", sidecarPath, sizeof(sidecarPath));
   if (!Storage.exists(sidecarPath)) {
     return false;
   }
@@ -57,7 +58,7 @@ bool HardcoverBookStore::load(const char* epubPath, HardcoverBookLink& out) {
 
 bool HardcoverBookStore::save(const char* epubPath, const HardcoverBookLink& link) {
   char sidecarPath[72];
-  buildSidecarPath(epubPath, sidecarPath, sizeof(sidecarPath));
+  buildSidecarPath(epubPath, "json", sidecarPath, sizeof(sidecarPath));
   Storage.mkdir("/.crosspoint");
 
   JsonDocument doc;
@@ -89,8 +90,8 @@ bool HardcoverBookStore::save(const char* epubPath, const HardcoverBookLink& lin
 bool HardcoverBookStore::movePath(const char* oldEpubPath, const char* newEpubPath) {
   char oldSidecar[72];
   char newSidecar[72];
-  buildSidecarPath(oldEpubPath, oldSidecar, sizeof(oldSidecar));
-  buildSidecarPath(newEpubPath, newSidecar, sizeof(newSidecar));
+  buildSidecarPath(oldEpubPath, "json", oldSidecar, sizeof(oldSidecar));
+  buildSidecarPath(newEpubPath, "json", newSidecar, sizeof(newSidecar));
   if (!Storage.exists(oldSidecar)) return true;
   // Anything already at the new key belongs to a book that is gone (the caller
   // checked the new file name was free), so it is replaced.

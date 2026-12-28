@@ -4,12 +4,24 @@ A running technical log of what this fork adds on top of upstream CrossPoint, ne
 
 ---
 
+## Unreleased
+
+- **Highlights as Hardcover quotes**: Settings → Statistics → **Hardcover Quotes** (web UI: Settings → Hardcover), off by default, or Only me / People I follow / Everyone. New highlights are posted to the book's reading journal with its next push, five per push, dated when they were made. Book menu → Hardcover → **Send Highlights** (Dev Mode) sends the ones already in the book. Hardcover can only add quotes, so nothing is ever sent twice: a highlight is recorded as sent before its request, put back only when Hardcover certainly did not take it, and goes out on a connection of its own because `SecureHttpClient` repeats an unanswered request on a kept-alive one (`HardcoverSyncClient::sendQuotes`, `runQuery`'s `once`). The list lives in `/.crosspoint/hardcover_<md5>.quotes` (`HardcoverQuoteStore`, `docs/file-formats.md`), apart from the JSON sidecar that a running push writes back. Host tests: `test/run_hardcover_quotes_test.sh`. `SETTINGS_LIST_UNCONDITIONAL_COUNT` 132 → 133 (`hardcoverQuotes`).
+
+---
+
 ## 2.1.0-rc4 — swipes turn pages again, clipping and empty-chapter fixes (2026-12-26, pre-release)
 
 - **The repo is now `InsiderPhD/katiepoint`**: the update check asks there and follows GitHub's redirects (`OtaUpdater::checkForUpdate`). Builds up to 2.1.0-rc3 have `InsiderPhD/crosspoint-reader` built in and follow none, so that address is now a small repo holding copies of recent releases: run `scripts/mirror_release.sh <tag>` after publishing one.
 - **Look Up & Highlight: a quick swipe is a swipe again** *(touch boards)*: a clip drag needs the finger to rest on the word for 250 ms before it moves (`EpubReaderActivity::handleDragClip`). With the two told apart, plain swipes run their Reader Controls binding in this mode (down/up turn the page); rc2's `dragsHighlight` / `setPlainSwipesIgnored` are gone.
+- **No Back / Look Up bar or side Up/Down labels over the page while picking words** *(touch boards)*: they hid text. The bar stays only for a clip waiting for its next tap, where Back has no other touch gesture (`ClipSelectionActivity::showsActionBar`).
+- **Your vocabulary in the Word of the Day** *(boards with SD plugins)*: with `"vocabulary_every": 2` in a plugin's `sleep-vars.json` (the Word of the Day plugin 1.1.0 ships it), every second day shows a word saved in Clippings → Vocabulary, with its first dictionary sense and the book it came from. The other days show the plugin's own list. The word is chosen by the date and nothing is stored (`SleepThemePluginVars::mergeVocabulary`, `DailyMix.h`, `DefinitionSummary`, `DictionaryLookup::runIndexed`). Host tests: `test/run_daily_mix_test.sh`, `test/run_definition_summary_test.sh`.
+- **Chapters and Go to % tiles in the Control Center** *(boards with a frontlight)*: two opt-in tiles (Settings → Controls → Control Center) open the chapter list and the Go to % screen over the book, as upstream CrossPoint's pull-down offers chapter and book navigation. They hand `READER_ACTION_SELECT_CHAPTER` / `READER_ACTION_GO_TO_PERCENT` back to the EPUB reader and are greyed out elsewhere (`CC_TILE_CHAPTERS`, `CC_TILE_GO_TO_PERCENT`, `FrontlightPanelActivity::runTile`).
+- **Fix: Bluetooth and the other book tiles greyed out in the Control Center over a book** *(touch boards)*: an edge swipe opened it without the reader behind it. It now asks the reader to open it (`Activity::openLightPanel`).
+- **Tap a link to follow it** *(touch boards)*: a still tap on a footnote marker or an internal cross-reference jumps to its target, and Back returns, as from the Footnotes menu. Checked before the tap zones, only on pages that have links (`footnoteMarkerMask`), using the footnote selection's hit test (`EpubReaderActivity::footnoteMarkerAt`); a rolling tap still turns the page.
 - **Fix: crash when saving a clipping**: the save (and the highlight deletes) ran without the render lock, so a queued page draw could use the clipping list, framebuffer and panel at the same time from the other core (`EpubReaderActivity::saveClipping`).
 - **Fix: a chapter stuck on "Empty chapter"**: a layout interrupted by a crash or reset left a section file with 0 pages that was accepted for good. Such a file is now rebuilt (`Section::loadSectionFile`).
+- **173 KB less flash, nothing visible changes** (X4 Pro: 5,525,984 → 5,349,280 bytes, same static RAM). Hyphenation patterns of all languages share one table, from upstream PR #4993 (`scripts/share_hyphenation.py`, `shared-patterns.h`; every break is the same as before). Languages store only the strings that differ from English instead of a full pointer table each (`gen_i18n.py`, `I18n::get`; `test/test_i18n_packing.py`). The FreeInk Sans font from that PR is not included.
 
 ---
 

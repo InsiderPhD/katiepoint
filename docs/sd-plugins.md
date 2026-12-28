@@ -592,6 +592,17 @@ and a theme shows a key with `{{plugin.<name>.<key>}}`, e.g.
   malformed line is logged and skipped). While the clock is unknown the daily
   file is skipped and `sleep-vars.json` shows alone, so put a fallback there.
   Example: the `word-of-the-day` plugin in the sleep-themes repo.
+- **Saved words (`vocabulary_every`).** With `"vocabulary_every": N` in
+  `sleep-vars.json`, every N-th day shows a word from the reader's own
+  vocabulary list (Clippings → Vocabulary) instead of the daily line: 2 is every
+  other day, 1 every day, 0 or no key never. The firmware fills in `word`, `kind`
+  (may be empty), `definition` (the word's first sense in the installed
+  dictionary, cut to 180 bytes) and `example` ("You looked this up in ...", or
+  empty without a book title), so use those four keys in the daily file too. The
+  word is picked by the date and stays put for the day unless a word saved that
+  day takes its place. When nothing is saved, or no indexed dictionary has the
+  word, that day shows a daily line. Needs a known date. The key itself is not
+  offered to themes.
 - **Format.** Strings or whole numbers (numbers become their text), 2KB read cap:
   the same rules as the book metadata sidecar. Values are always text, so they
   go in text elements and expressions, not on bars or images. A value longer

@@ -109,7 +109,8 @@ class FrontlightPanelActivity final : public Activity {
   // (CrossPointSettings::CC_TILE_*), so Control Center Buttons and the panel
   // agree; the first seven are on by default, the rest opt-in. Edge exists
   // only on touch boards, Font & Layout not over an XTC book. Tiles that need
-  // the EPUB reader (Bluetooth, Auto, Rotate 180, Screenshot, Sync, Bookmark)
+  // the EPUB reader (Bluetooth, Auto, Rotate 180, Screenshot, Sync, Bookmark,
+  // Chapters, Go to %)
   // are greyed out elsewhere and ignore taps (tileEnabled).
   using S = CrossPointSettings;
   enum Tile : int8_t {
@@ -131,6 +132,8 @@ class FrontlightPanelActivity final : public Activity {
     TILE_SCREENSHOT = S::CC_TILE_SCREENSHOT,
     TILE_SYNC = S::CC_TILE_SYNC,
     TILE_BOOKMARK = S::CC_TILE_BOOKMARK,
+    TILE_CHAPTERS = S::CC_TILE_CHAPTERS,
+    TILE_GO_TO_PERCENT = S::CC_TILE_GO_TO_PERCENT,
     TILE_MAX = S::CC_TILE_COUNT
   };
 

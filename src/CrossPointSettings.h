@@ -1199,6 +1199,9 @@ class CrossPointSettings {
     CC_TILE_SCREENSHOT,
     CC_TILE_SYNC,
     CC_TILE_BOOKMARK,
+    // Book navigation over the EPUB reader: the chapter list and Go to %.
+    CC_TILE_CHAPTERS,
+    CC_TILE_GO_TO_PERCENT,
     CC_TILE_COUNT
   };
   static constexpr uint32_t CC_TILES_ALL = (1u << CC_TILE_COUNT) - 1;

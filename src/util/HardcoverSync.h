@@ -4,6 +4,7 @@
 #include <HardcoverSyncClient.h>
 
 #include <cstdint>
+#include <string>
 
 class GfxRenderer;
 struct ReadingBookStats;
@@ -30,6 +31,22 @@ bool isUpToDate(const ReadingBookStats& book);
 // reread: Hardcover has the book as Read, open a new read for it (Force Sync).
 HardcoverSyncClient::Error pushBook(const ReadingBookStats& book, HardcoverPushResult* out = nullptr,
                                     bool reread = false);
+
+// Highlights as Hardcover quotes (Hardcover Quotes). A highlight just
+// saved in the reader, by its stored text: queued when the setting is on, sent
+// with the next push of the book. Highlights that arrive from another service
+// are not queued; that service may post them itself.
+void queueHighlight(const std::string& epubPath, const std::string& text);
+
+// Send Highlights on the link screen: queue every highlight of the book that is
+// not on Hardcover yet, whatever the setting says. False when the highlights
+// could not be read or the queue not written. SD only.
+bool queueAllHighlights(const std::string& epubPath);
+
+// Blocking post of the book's queued highlights; needs no stats record. WiFi and
+// framebuffer rules as pushBook().
+HardcoverSyncClient::Error pushHighlights(const std::string& epubPath, const std::string& title,
+                                          const std::string& author, HardcoverPushResult* out = nullptr);
 
 // Make the next push of `book` re-send everything (see
 // HardcoverSyncClient::forgetSyncState).

@@ -2,12 +2,25 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 /** A day's reading, replayed to Hardcover as a progress update dated that day. */
 struct HardcoverDayProgress {
   uint32_t dayOrdinal = 0;  // local day number (TimeUtils day ordinal)
   char date[11] = {};       // the same day as YYYY-MM-DD
   uint8_t percent = 0;      // book progress at the end of that day's last session
+};
+
+/** A highlight about to be posted, as the caller's loadQuote hands it over. */
+struct HardcoverQuote {
+  std::string text;    // ready to post (prepareHardcoverQuoteText)
+  uint32_t epoch = 0;  // UTC seconds it was made; 0 = unknown, Hardcover then dates it now
+};
+
+enum class HardcoverQuoteLoad : uint8_t {
+  Found,
+  Gone,         // deleted since it was queued, or nothing in it to post
+  Unavailable,  // could not be read just now; it stays queued
 };
 
 /**
@@ -29,6 +42,11 @@ struct HardcoverBookInfo {
   // push into that, instead of stopping so a stale position cannot reopen a
   // finished book. Set by Force Sync on the link screen.
   bool reread = false;
+  // Fetches one queued highlight by HardcoverQuoteLog::hashText, so a push holds
+  // a single text at a time. Null: this push sends no quotes.
+  HardcoverQuoteLoad (*loadQuote)(const char* epubPath, uint32_t hash, HardcoverQuote& out) = nullptr;
+  // Polled between quotes; true leaves the rest for the next push.
+  const volatile bool* stopFlag = nullptr;
 };
 
 /** One Hardcover book as the link screen lists it: the linked one, or a search result. */
@@ -46,6 +64,7 @@ struct HardcoverPushResult {
   int32_t pages = 0;       // page reported; 0 when the edition has no page count
   int32_t totalPages = 0;  // 0 when unknown
   bool markedRead = false;
+  uint16_t quotesSent = 0;
 };
 
 /**
@@ -63,7 +82,9 @@ struct HardcoverPushResult {
  *      Currently Reading and start a read when either is missing.
  *   3. Replay each day Hardcover hasn't had (dated progress updates), then
  *      write the current progress_pages; on finish, set the book to Read.
- * After the first push only step 3 hits the network.
+ *   4. Post the highlights waiting to go up as quotes, a few per push, when
+ *      Hardcover Quotes is on.
+ * After the first push only steps 3 and 4 hit the network.
  *
  * Every call opens and closes its own connection, so nothing wolfSSL allocated
  * outlives it — required inside a TlsFramebufferBorrow, and it keeps the
@@ -86,6 +107,14 @@ class HardcoverSyncClient {
   // todayIso ("YYYY-MM-DD") dates a newly started read; null leaves it unset.
   static Error pushProgress(const HardcoverBookInfo& book, float percent, bool finished, const char* todayIso,
                             HardcoverPushResult* out = nullptr);
+
+  // Post the book's queued highlights as quotes and nothing else (Send
+  // Highlights on the link screen), up to MAX_QUOTES_MANUAL. Works with the
+  // setting off, when they are visible only to the user. A NOT_FOUND, network or
+  // token error is about the book or the connection; quotes Hardcover turned
+  // down show as still waiting or refused in HardcoverQuoteStore::counts.
+  static constexpr size_t MAX_QUOTES_MANUAL = 32;
+  static Error pushQuotes(const HardcoverBookInfo& book, HardcoverPushResult* out = nullptr);
 
   // True when there is nothing to push (per the sidecar): Hardcover already
   // holds this position, or the book recently failed to match. Lets a caller

@@ -50,6 +50,6 @@ class HardcoverBookStore {
   // of the path) so the book stays linked. True when there was nothing to move.
   static bool movePath(const char* oldEpubPath, const char* newEpubPath);
 
- private:
-  static void buildSidecarPath(const char* epubPath, char* outPath, size_t maxLen);
+  // "/.crosspoint/hardcover_<md5>.<extension>": this book's file of that kind.
+  static void buildSidecarPath(const char* epubPath, const char* extension, char* outPath, size_t maxLen);
 };

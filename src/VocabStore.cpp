@@ -5,6 +5,8 @@
 
 #include <cstring>
 
+#include "sleeptheme/DailyMix.h"
+
 namespace VocabStore {
 namespace {
 
@@ -179,6 +181,27 @@ bool load(VocabList& list) {
   // A last line without its newline (a torn write add() could not roll back).
   if (lineStart < list.text.size()) list.starts.push_back(static_cast<uint32_t>(lineStart));
   return true;
+}
+
+bool pickForDay(const uint32_t day, std::string& word, std::string& book) {
+  VocabList list;
+  if (!load(list) || list.size() == 0) return false;
+  size_t best = 0;
+  uint32_t bestScore = 0;
+  for (size_t i = 0; i < list.size(); i++) {
+    // Scored in place: a string per word would be 500 small allocations.
+    const size_t from = list.starts[i];
+    size_t to = from;
+    while (to < list.text.size() && list.text[to] != '\t' && list.text[to] != '\n') to++;
+    const uint32_t score = DailyMix::score(list.text.data() + from, to - from, day);
+    if (i == 0 || score > bestScore) {
+      best = i;
+      bestScore = score;
+    }
+  }
+  word = list.wordAt(best);
+  book = list.bookAt(best);
+  return !word.empty();
 }
 
 bool remove(VocabList& list, const size_t index) {

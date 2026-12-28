@@ -651,7 +651,23 @@ inline void appendKoReaderSettings(SettingSink& v) {
       "koSendMetadata", StrId::STR_KOREADER_SYNC));
 }
 
-// --- Hardcover (web-only, uses HardcoverTokenStore) ---
+// Hardcover Quotes: one row for on/off and who can see them. In the web
+// UI's Hardcover group and, without a key or category, on the device's
+// Statistics tab. Option order is HardcoverQuoteMode's.
+inline SettingInfo hardcoverQuotesSetting(const char* key, const StrId category) {
+  return SettingInfo::DynamicEnum(
+      StrId::STR_HARDCOVER_QUOTES,
+      {StrId::STR_STATE_OFF, StrId::STR_HARDCOVER_QUOTES_ONLY_ME, StrId::STR_HARDCOVER_QUOTES_FOLLOWERS,
+       StrId::STR_HARDCOVER_QUOTES_EVERYONE},
+      [] { return static_cast<uint8_t>(HC_TOKEN_STORE.getQuoteMode()); },
+      [](const uint8_t val) {
+        if (val > static_cast<uint8_t>(HardcoverQuoteMode::Everyone)) return;
+        HC_TOKEN_STORE.setQuoteMode(static_cast<HardcoverQuoteMode>(val));
+      },
+      key, category);
+}
+
+// --- Hardcover (uses HardcoverTokenStore) ---
 // The token is a JWT of several hundred characters: pasted here, never typed on
 // the device. The getter never echoes it back. The web settings API serialises
 // each setting into a 512-byte buffer and silently drops larger ones, so the
@@ -666,6 +682,7 @@ inline void appendHardcoverSettings(SettingSink& v) {
         HC_TOKEN_STORE.setToken(val);
       },
       "hardcoverToken", StrId::STR_HARDCOVER));
+  v.push_back(hardcoverQuotesSetting("hardcoverQuotes", StrId::STR_HARDCOVER));
 }
 
 // --- OPDS Browser (web-only) ---
@@ -838,8 +855,8 @@ inline void appendStatusBarSettings(SettingSink& v) {
 // hidden field rows each), textDarkness,
 // wifiTransmitPower, bootClockSync, bootSplashOnWake, gray16SleepCover, dateFormat, edgeLightGestures
 // the four edgeSwipe* rows and disableEdgeGestures, crossInkStatsSync, readingGuideLines,
-// vocabSaveMode, pluginHubPromptHidden
-constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 132;
+// vocabSaveMode, pluginHubPromptHidden, hardcoverQuotes
+constexpr size_t SETTINGS_LIST_UNCONDITIONAL_COUNT = 133;
 #if FREEINK_CAP_FRONTLIGHT && FREEINK_CAP_WARMLIGHT
 constexpr size_t SETTINGS_LIST_FRONTLIGHT_COUNT = 2;  // brightness + warmth
 #elif FREEINK_CAP_FRONTLIGHT

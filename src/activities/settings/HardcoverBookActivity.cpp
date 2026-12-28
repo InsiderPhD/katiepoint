@@ -2,6 +2,7 @@
 
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
+#include <HardcoverQuoteStore.h>
 #include <HardcoverTokenStore.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -9,6 +10,7 @@
 
 #include <cstdio>
 
+#include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "ReadingStatsStore.h"
@@ -70,6 +72,22 @@ std::string HardcoverBookActivity::describe(const HardcoverCandidate& book) cons
   return text;
 }
 
+const char* HardcoverBookActivity::sendHighlights(HardcoverSyncClient::Error& err) {
+  if (!HardcoverSync::queueAllHighlights(path)) return tr(STR_HARDCOVER_NOT_UPDATED);
+  HardcoverPushResult result;
+  err = HardcoverSync::pushHighlights(path, title, author, &result);
+  const auto left = HardcoverQuoteStore::counts(path.c_str());
+  const unsigned unsent = left.pending + left.refused;
+  if (result.quotesSent != 0 || unsent != 0) {
+    snprintf(resultDetail, sizeof(resultDetail), tr(STR_HARDCOVER_HIGHLIGHTS_RESULT_FORMAT),
+             static_cast<unsigned>(result.quotesSent), unsent);
+  }
+  if (err == HardcoverSyncClient::AUTH_FAILED) return tr(STR_HARDCOVER_QUOTES_FORBIDDEN);
+  if (err != HardcoverSyncClient::OK) return nullptr;
+  if (result.quotesSent != 0) return tr(STR_HARDCOVER_HIGHLIGHTS_SENT);
+  return unsent != 0 ? tr(STR_HARDCOVER_NOT_UPDATED) : tr(STR_HARDCOVER_NO_NEW_HIGHLIGHTS);
+}
+
 // One static frame is up (render() painted it and powered the panel down);
 // everything here runs with the framebuffer lent to TLS.
 void HardcoverBookActivity::runTask() {
@@ -110,6 +128,9 @@ void HardcoverBookActivity::runTask() {
         }
         break;
       }
+      case SEND_HIGHLIGHTS:
+        message = sendHighlights(err);
+        break;
     }
   }
 
@@ -157,6 +178,9 @@ void HardcoverBookActivity::activateRow() {
     case ROW_RATE:
       openRatingPicker();
       break;
+    case ROW_SEND_HIGHLIGHTS:
+      startWork(SEND_HIGHLIGHTS);
+      break;
     default:
       break;
   }
@@ -196,6 +220,16 @@ std::string HardcoverBookActivity::ratingSubtitle() const {
     return buf;
   }
   return label;
+}
+
+std::string HardcoverBookActivity::highlightsSubtitle() const {
+  // Sent can exceed the first number: quotes stay on Hardcover when their
+  // highlight is deleted here.
+  char buf[64];
+  snprintf(buf, sizeof(buf), tr(STR_HARDCOVER_HIGHLIGHTS_COUNT_FORMAT),
+           static_cast<unsigned>(ClippingStore::countForFilePath(path, "epub")),
+           static_cast<unsigned>(HardcoverQuoteStore::counts(path.c_str()).sent));
+  return buf;
 }
 
 void HardcoverBookActivity::openPicker() {
@@ -329,6 +363,8 @@ void HardcoverBookActivity::render(RenderLock&&) {
                 return tr(STR_HARDCOVER_FORCE_SYNC);
               case ROW_RATE:
                 return tr(STR_HARDCOVER_RATE);
+              case ROW_SEND_HIGHLIGHTS:
+                return tr(STR_HARDCOVER_SEND_HIGHLIGHTS);
               default:
                 return tr(STR_HARDCOVER_CHANGE_BOOK);
             }
@@ -337,6 +373,7 @@ void HardcoverBookActivity::render(RenderLock&&) {
             if (index == ROW_FOUND) return linked ? describe(link) : std::string(tr(STR_HARDCOVER_NOT_LINKED));
             if (index == ROW_CHANGE_BOOK) return title;
             if (index == ROW_RATE) return ratingSubtitle();
+            if (index == ROW_SEND_HIGHLIGHTS) return highlightsSubtitle();
             return "";
           },
           nullptr, nullptr, false);

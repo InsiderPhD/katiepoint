@@ -2,8 +2,10 @@
 
 #include <Epub.h>
 #include <FsHelpers.h>
+#include <HardcoverQuoteStore.h>
 #include <HardcoverTokenStore.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <WiFi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -13,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "ClippingStore.h"
 #include "CrossPointState.h"
 #include "ReadingStatsStore.h"
 #include "TimeUtils.h"
@@ -146,7 +149,36 @@ void teardownWifi() {
   WiFi.mode(WIFI_OFF);
 }
 
-HardcoverSyncClient::Error runJob(const Job& job, HardcoverPushResult* out) {
+// Clippings exist for EPUBs only (ClippingStore::loadForBook).
+constexpr char CLIPPING_BOOK_TYPE[] = "epub";
+
+uint32_t highlightHash(const std::string& text) { return HardcoverQuoteLog::hashText(text.data(), text.size()); }
+
+// HardcoverBookInfo::loadQuote. Reads the clippings file rather than the loaded
+// store, which the background push does not own and which is empty at sleep.
+HardcoverQuoteLoad loadQuote(const char* epubPath, const uint32_t hash, HardcoverQuote& out) {
+  struct Search {
+    uint32_t hash;
+    HardcoverQuote& out;
+    bool found;
+  } search{hash, out, false};
+  const bool read = ClippingStore::visitForFilePath(
+      epubPath, CLIPPING_BOOK_TYPE,
+      [](const Clipping& clip, void* ctx) {
+        auto& s = *static_cast<Search*>(ctx);
+        if (highlightHash(clip.text) != s.hash) return true;
+        s.out.text = clip.text;
+        s.out.epoch = TimeUtils::isClockValid(clip.timestamp) ? clip.timestamp : 0;
+        s.found = true;
+        return false;
+      },
+      &search);
+  if (!search.found) return read ? HardcoverQuoteLoad::Gone : HardcoverQuoteLoad::Unavailable;
+  prepareHardcoverQuoteText(out.text, CLIPPING_TEXT_MAX);
+  return out.text.empty() ? HardcoverQuoteLoad::Gone : HardcoverQuoteLoad::Found;
+}
+
+HardcoverSyncClient::Error runJob(const Job& job, HardcoverPushResult* out, const volatile bool* stopFlag = nullptr) {
   HardcoverBookInfo info;
   info.epubPath = job.path.c_str();
   info.isbnPath = job.isbnPath.empty() ? nullptr : job.isbnPath.c_str();
@@ -156,6 +188,8 @@ HardcoverSyncClient::Error runJob(const Job& job, HardcoverPushResult* out) {
   info.dayCount = job.days.size();
   info.todayOrdinal = job.todayOrdinal;
   info.reread = job.reread;
+  info.loadQuote = loadQuote;
+  info.stopFlag = stopFlag;
   return HardcoverSyncClient::pushProgress(info, job.percent, job.finished, job.today[0] ? job.today : nullptr, out);
 }
 
@@ -177,6 +211,50 @@ HardcoverSyncClient::Error pushBook(const ReadingBookStats& book, HardcoverPushR
   Job job = makeJob(book);
   job.reread = reread;
   return runJob(job, out);
+}
+
+void queueHighlight(const std::string& epubPath, const std::string& text) {
+  if (!HC_TOKEN_STORE.hasToken() || HC_TOKEN_STORE.getQuoteMode() == HardcoverQuoteMode::Off) return;
+  const uint32_t hash = highlightHash(text);
+  if (!HardcoverQuoteStore::queue(epubPath.c_str(), &hash, 1)) {
+    LOG_ERR("HCS", "Highlight not queued for Hardcover");
+  }
+}
+
+bool queueAllHighlights(const std::string& epubPath) {
+  struct Batch {
+    uint32_t hashes[CLIPPING_MAX_PER_BOOK];
+    size_t count = 0;
+  };
+  // 260 bytes, over the stack budget; gone when this returns.
+  const auto batch = makeUniqueNoThrow<Batch>();
+  if (!batch) {
+    LOG_ERR("HCS", "Out of memory listing highlights (%u bytes)", static_cast<unsigned>(sizeof(Batch)));
+    return false;
+  }
+  const bool read = ClippingStore::visitForFilePath(
+      epubPath, CLIPPING_BOOK_TYPE,
+      [](const Clipping& clip, void* ctx) {
+        auto& b = *static_cast<Batch*>(ctx);
+        if (b.count == CLIPPING_MAX_PER_BOOK) return false;
+        if (!clip.text.empty()) b.hashes[b.count++] = highlightHash(clip.text);
+        return true;
+      },
+      batch.get());
+  return read && (batch->count == 0 || HardcoverQuoteStore::queue(epubPath.c_str(), batch->hashes, batch->count));
+}
+
+HardcoverSyncClient::Error pushHighlights(const std::string& epubPath, const std::string& title,
+                                          const std::string& author, HardcoverPushResult* out) {
+  std::string isbnPath;
+  if (FsHelpers::hasEpubExtension(epubPath)) isbnPath = Epub(epubPath, "/.crosspoint").getIsbnPath();
+  HardcoverBookInfo info;
+  info.epubPath = epubPath.c_str();
+  info.isbnPath = isbnPath.empty() ? nullptr : isbnPath.c_str();
+  info.title = title.c_str();
+  info.author = author.c_str();
+  info.loadQuote = loadQuote;
+  return HardcoverSyncClient::pushQuotes(info, out);
 }
 
 void forgetSyncState(const ReadingBookStats& book) { HardcoverSyncClient::forgetSyncState(book.path.c_str()); }
@@ -269,7 +347,7 @@ bool runBackgroundJob(const Job& job) {
     }
   }
 
-  const auto err = runJob(job, nullptr);
+  const auto err = runJob(job, nullptr, &sStopRequested);
   if (err == HardcoverSyncClient::OK) {
     LOG_INF("HCS", "Background push done: %s", job.title.c_str());
   } else {
@@ -393,7 +471,7 @@ int runFullSync(const uint32_t budgetMs, const volatile bool* stopFlag) {
     if (book == nullptr) continue;  // removed while we were working
     const Job job = makeJob(*book);
 
-    const auto err = runJob(job, nullptr);
+    const auto err = runJob(job, nullptr, stopFlag);
     if (err == HardcoverSyncClient::OK) {
       pushed++;
       consecutiveFailures = 0;

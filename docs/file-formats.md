@@ -486,6 +486,16 @@ counts from 2000-01-01, 10 957 days after ours. A newer CrossInk format is left 
   `synced_day` (last local day ordinal whose progress was replayed as a dated update),
   `finished`, `miss_at` (epoch of the last failed match; retried after a week). Deleting it
   only costs a re-link on the next push, and a replay of the days still in the session log.
+- `hardcover.json` also holds the Hardcover Quotes setting: `quotes` (0 off, 1 only me,
+  2 people I follow, 3 everyone) and `quotes_forbidden` (Hardcover refused a quote from this
+  key; cleared when the key or the setting changes).
+- `/.crosspoint/hardcover_<md5 of epub path>.quotes` — which highlights are waiting to become
+  Hardcover quotes and which were sent (`HardcoverQuoteLog`). Little-endian: magic `KPHQ`,
+  `u8` version (1), `u8` entry count (at most 128), then per entry `u32` FNV-1a hash of the
+  stored clipping text, `u8` state (0 waiting, 1 sent, 2 refused) and `u8` refusals so far.
+  Bytes after the last entry are ignored. An entry is marked sent before its request goes out,
+  because Hardcover cannot replace a quote, only add one. Deleting the file forgets what was
+  sent, so Send Highlights would post those again.
 - `/.crosspoint/reading_stats.json` `sessionLog` entries carry an optional `endProgress`
   (0-100, book progress when the session ended). Absent on sessions logged before it was
   recorded; no format version bump, older firmware ignores the key.

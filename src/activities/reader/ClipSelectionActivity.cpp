@@ -394,7 +394,11 @@ bool ClipSelectionActivity::handleAdoptedContact() {
   // no drag the held word stays anchored (as it is after a Shortcut-mode hold)
   // for a tap, a new drag or the buttons to finish.
   if (lookupMode && clipOnDrag && draggedRange) lookupMode = false;
-  if (lookupMode || draggedRange) finishSelection();
+  if (lookupMode || draggedRange) {
+    finishSelection();
+  } else {
+    requestUpdate();  // the word waits for a tap: bring up the bar (showsActionBar)
+  }
   return true;
 }
 
@@ -802,10 +806,15 @@ void ClipSelectionActivity::render(RenderLock&&) {
   const auto confirmLabel = selectMode    ? tr(STR_CLIP)
                             : lookupLabel ? tr(STR_LOOKUP)
                                           : (startMarkIdx == -1 ? tr(STR_SELECT) : tr(STR_DONE));
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (showsActionBar()) {
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  }
 
+#if !FREEINK_CAP_TOUCH
   // Up/Down side buttons move the cursor by line; label each box with its direction.
+  // Not on touch boards: the finger picks the words there and the boxes cover text
+  // (the side keys still work).
   //
   // Rendered in portrait like EpubReaderActivity::renderButtonHints(): the side boxes use
   // portrait-fixed coords (BaseTheme::drawSideButtonHints) but, unlike drawButtonHints, do
@@ -816,6 +825,7 @@ void ClipSelectionActivity::render(RenderLock&&) {
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
   GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   renderer.setOrientation(origOrientation);
+#endif
 
   if (SETTINGS.darkMode) renderer.invertScreen();
   renderer.displayBuffer();

@@ -15,7 +15,7 @@ struct Rect;
 // case where the matcher linked a book to the wrong entry.
 //
 // Flow: WiFi selection -> look up the link -> menu (Found book / Force Sync /
-// Change Book) -> search + picker, or push -> result. Every network call runs
+// Change Book / Rate / Send Highlights) -> search + picker, or push -> result. Every network call runs
 // behind one static frame with the framebuffer lent to TLS, as
 // HardcoverPushActivity does.
 class HardcoverBookActivity final : public Activity {
@@ -38,8 +38,8 @@ class HardcoverBookActivity final : public Activity {
  private:
   enum State { CONNECTING, WORKING, MENU, PICKING, RESULT };
   // What the WORKING frame is for; done inside one loop() pass.
-  enum Task { LOOKUP, SEARCH, PUSH };
-  enum Row { ROW_FOUND = 0, ROW_FORCE_SYNC, ROW_CHANGE_BOOK, ROW_RATE, ROW_COUNT };
+  enum Task { LOOKUP, SEARCH, PUSH, SEND_HIGHLIGHTS };
+  enum Row { ROW_FOUND = 0, ROW_FORCE_SYNC, ROW_CHANGE_BOOK, ROW_RATE, ROW_SEND_HIGHLIGHTS, ROW_COUNT };
   static constexpr size_t MAX_CANDIDATES = 5;
 
   std::string path;
@@ -59,9 +59,13 @@ class HardcoverBookActivity final : public Activity {
   void startWork(Task next);
   void activateRow();
   void runTask();
+  // The SEND_HIGHLIGHTS task. Returns the headline (translated), or null to let
+  // runTask() word `err`.
+  const char* sendHighlights(HardcoverSyncClient::Error& err);
   void openPicker();
   void openRatingPicker();
   std::string ratingSubtitle() const;
+  std::string highlightsSubtitle() const;
   std::string describe(const HardcoverCandidate& book) const;
   Rect listRect() const;
 };

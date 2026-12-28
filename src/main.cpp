@@ -1518,6 +1518,7 @@ static void runEdgeSwipeAction(const uint8_t action, const uint8_t edge) {
       break;
 #if FREEINK_CAP_FRONTLIGHT
     case S::EDGE_ACTION_LIGHT_PANEL:
+      if (activityManager.openLightPanel(edge)) break;
       activityManager.pushActivity(std::make_unique<FrontlightPanelActivity>(
           renderer, mappedInputManager, /*readerActions=*/false, panelAnchorForSwipe(edge)));
       break;

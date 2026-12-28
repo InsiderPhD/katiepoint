@@ -1,7 +1,8 @@
 # Hypher Binary Tries
 
-CrossPoint embeds the exact binary automata produced by
-[Typst's `hypher`](https://github.com/typst/hypher). 
+CrossPoint's hyphenation patterns come from the binary automata produced by
+[Typst's `hypher`](https://github.com/typst/hypher). They are merged into one
+shared table before they go into the firmware (see the end of this page).
 
 ## File layout
 
@@ -42,10 +43,15 @@ The helper script `scripts/generate_hyphenation_trie.py` acts as a thin
 wrapper: it reads the hypher-generated `.bin` files, formats them as `constexpr`
 byte arrays, and emits headers under
 `lib/Epub/Epub/hyphenation/generated/`. Each header defines the raw data plus a
-`SerializedHyphenationPatterns` descriptor so the reader can keep the automaton
-in flash.
+`SerializedHyphenationPatterns` descriptor.
 
-A convenient script `update_hyphenation.sh` is used to update all languages.
+The firmware does not compile those headers. `scripts/share_hyphenation.py` reads
+them and writes `shared-patterns.h` beside them: one table for all languages that
+stores equal parts once, with a direct lookup for the first two bytes of a match.
+The script's docstring describes that format, and the script reads every node back
+before it writes the file. `LiangHyphenation.cpp` walks the shared table.
+
+A convenient script `update_hypenation.sh` updates the tries and the shared table.
 To use it, run:
 
 ```sh
